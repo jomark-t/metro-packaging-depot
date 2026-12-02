@@ -3677,7 +3677,7 @@ function employeeCardHtml(s) {
       <label class="block"><span class="text-gray-500">Email</span>
         <input type="email" class="email-input w-full border border-gray-300 rounded-md px-2 py-1.5 mt-0.5 text-sm" value="${escapeHtml(s.email)}" /></label>
       <label class="flex items-center gap-2 col-span-2 md:col-span-4 text-sm text-gray-700">
-        <input type="checkbox" class="gets-13th-input rounded border-gray-300 text-brand-blue focus:ring-brand-blue"${s.gets_13th_month === false ? "" : " checked"} />
+        <input type="checkbox" class="gets-13th-input rounded border-gray-300 text-brand-blue focus:ring-brand-blue"${s.gets_13th_month === false ? "" : " checked"}${IS_SUPERUSER ? "" : " disabled"} />
         Gets 13th month pay <span class="text-xs text-gray-400">(filled in on the December 10 payroll)</span></label>
       <label class="block col-span-2 md:col-span-4"><span class="text-gray-500">Address</span>
         <textarea class="address-input w-full border border-gray-300 rounded-md px-2 py-1.5 mt-0.5 text-sm" rows="2">${escapeHtml(s.address)}</textarea></label>

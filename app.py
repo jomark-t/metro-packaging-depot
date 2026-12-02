@@ -3540,6 +3540,7 @@ STAFF_EDITABLE_FIELDS = {
     "gets_13th_month",
 }
 STAFF_BOOLEAN_FIELDS = {"gets_13th_month"}
+STAFF_SUPERUSER_ONLY_FIELDS = {"gets_13th_month"}
 STAFF_NUMERIC_FIELDS = {
     "daily_rate", "monthly_salary", "default_sss", "default_pagibig", "default_philhealth", "default_hmo",
 }
@@ -3835,6 +3836,9 @@ def api_staff_update(name):
     updates = {}
     for field in STAFF_EDITABLE_FIELDS:
         if field not in data:
+            continue
+        # who gets a 13th month is a payroll decision: the superuser's alone
+        if field in STAFF_SUPERUSER_ONLY_FIELDS and not session.get("is_superuser"):
             continue
         value = data[field]
         if field == "start_date":
