@@ -2366,36 +2366,57 @@
     </div>
   </div>
 
+  {# Daily quota and each operator's bonus per cup, saved together. See the
+     cup settings block in script.js. #}
+  <div id="cupSettingsModal" class="fixed inset-0 bg-black/50 z-50 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl w-full max-w-lg p-5 max-h-[90vh] overflow-y-auto shadow-xl">
+      <h3 class="font-display font-semibold text-lg leading-tight">Cup bonus settings</h3>
+      <p class="text-xs text-gray-500 mb-4">Cups up to the daily quota earn nothing; every cup above it pays the Printer and the Checker their rate. Changes start on the date below, so days before it keep what they had.</p>
+
+      <label class="flex flex-wrap items-center gap-2 text-sm mb-4">
+        <span class="font-medium w-28">Starting</span>
+        <input id="cupSetFrom" type="date" class="border border-gray-300 rounded-md px-2 py-1.5" />
+      </label>
+      <label class="flex flex-wrap items-center gap-2 text-sm mb-4">
+        <span class="font-medium w-28">Daily quota</span>
+        <input id="cupSetQuota" type="number" min="0" step="50" class="w-28 border border-gray-300 rounded-md px-2 py-1.5 text-right" />
+        <span class="text-gray-500">cups</span>
+      </label>
+
+      <p class="text-[11px] text-gray-400 uppercase tracking-wide font-mono mb-1">Bonus per cup</p>
+      <div class="border border-gray-200 rounded-lg overflow-hidden mb-2">
+        <table class="w-full text-sm">
+          <thead><tr class="bg-gray-50 text-[11px] text-gray-500"><th class="text-left font-medium px-3 py-1.5">Operator</th><th class="text-left font-medium px-3 py-1.5">Printer</th><th class="text-left font-medium px-3 py-1.5">Checker</th></tr></thead>
+          <tbody id="cupSetRates" class="divide-y divide-gray-100"></tbody>
+        </table>
+      </div>
+
+      <details class="mt-3 text-xs text-gray-500">
+        <summary class="cursor-pointer hover:text-gray-700">Earlier changes</summary>
+        <div id="cupSetHistory" class="mt-2 flex flex-col gap-1.5"></div>
+      </details>
+
+      <p id="cupSetError" class="text-xs text-red-600 mt-3 hidden"></p>
+      <div class="flex items-center justify-end gap-2 mt-4 pt-3 border-t border-gray-100">
+        <button id="cupSetCancel" type="button" class="border border-gray-300 rounded-lg px-4 py-2 text-sm">Cancel</button>
+        <button id="cupSetSave" type="button" class="bg-brand-green text-white rounded-lg px-4 py-2 text-sm font-semibold hover:opacity-90 transition disabled:opacity-60">Save</button>
+      </div>
+    </div>
+  </div>
+
   <div id="payrollView" style="display:none">
     <p id="payrollPeriodLabel" class="text-sm text-gray-600 mb-1"></p>
     <p id="payrollHolidayNote" class="text-xs mb-5 hidden"></p>
 
     <div class="bg-white border border-gray-200 rounded-xl p-5 shadow-sm mb-6">
-      <h2 class="font-display font-semibold text-base mb-1">Printed cup counts</h2>
-      <div id="cupQuotaEditor" class="hidden flex flex-wrap items-center gap-2 text-sm mb-2">
-        <span class="font-medium">Daily quota</span>
-        <input id="cupQuotaInput" type="number" min="0" step="50" class="w-24 border border-gray-300 rounded-md px-2 py-1" />
-        <span class="text-gray-500">cups, starting</span>
-        <input id="cupQuotaFrom" type="date" class="border border-gray-300 rounded-md px-2 py-1" />
-        <button id="cupQuotaSave" type="button" class="bg-brand-green text-white text-sm font-semibold rounded-md px-3 py-1 hover:opacity-90 transition">Set quota</button>
-        <span id="cupQuotaStatus" class="text-xs text-gray-500"></span>
-      </div>
-      <p id="cupQuotaHistory" class="text-xs text-gray-500 mb-2"></p>
-      <div id="cupRateEditor" class="hidden mb-3 border border-gray-200 rounded-lg p-3 bg-gray-50">
-        <div class="flex flex-wrap items-center gap-2 text-sm mb-2">
-          <span class="font-medium">Bonus per cup, for each operator</span>
-          <span class="text-gray-500">starting</span>
-          <input id="cupRateFrom" type="date" class="border border-gray-300 rounded-md px-2 py-1" />
-          <span id="cupRateStatus" class="text-xs text-gray-500"></span>
+      <div class="flex items-start justify-between gap-3 flex-wrap mb-1">
+        <div class="min-w-0">
+          <h2 class="font-display font-semibold text-base">Printed cup counts</h2>
+          <p id="cupSettingsSummary" class="text-xs text-gray-500 mt-0.5"></p>
         </div>
-        <div id="cupRateRows" class="grid gap-1.5"></div>
-        <p id="cupRateHistory" class="text-[11px] text-gray-500 mt-2"></p>
+        <button id="cupSettingsBtn" type="button" class="hidden shrink-0 border border-gray-300 bg-white text-sm font-semibold px-3 py-1.5 rounded-lg hover:border-brand-blue hover:text-brand-blue transition">Cup bonus settings</button>
       </div>
-      <p id="cupCountsHint" class="text-xs text-gray-500 mb-3">
-        Store-wide printed-cup total for every day in this cutoff,
-        including weekends. The Printer earns ₱0.15/cup and the Checker
-        ₱0.10/cup, based on whoever held each role that day.
-      </p>
+      <p id="cupCountsHint" class="text-xs text-gray-500 mb-3"></p>
       <div id="cupCountsContainer" class="overflow-auto"></div>
       <p id="noCupDays" class="text-xs text-gray-400" style="display:none">No machine-operator work days in this cutoff.</p>
     </div>

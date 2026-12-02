@@ -1154,6 +1154,7 @@ async function loadMyPay() {
   if (p.holiday_pay) lines.push(["Holiday pay", formatMoney(p.holiday_pay), false]);
   if (p.has_bonus) lines.push(["Cup bonus", formatMoney(p.bonus), false]);
   if (p.manual_bonus) lines.push(["Bonus", formatMoney(p.manual_bonus), false]);
+  if (p.thirteenth_month) lines.push(["13th month pay", formatMoney(p.thirteenth_month), false]);
   if (p.ot_hours) lines.push([`Overtime (${p.ot_hours} h × ${formatMoney(data.ot_rate)})`, formatMoney(p.ot_pay), false]);
 
   // undertime keeps its own line rather than being netted off the overtime
@@ -1812,21 +1813,15 @@ async function loadPayroll() {
       : "";
   }
 
-  const quota = data.cup_daily_quota ?? 1000;
-  const printerRate = (data.cup_bonus_rate?.Printer ?? 0.15).toFixed(2);
-  const checkerRate = (data.cup_bonus_rate?.Checker ?? 0.10).toFixed(2);
   cupCountsHint.textContent =
-    `Store-wide printed-cup total for every day in this cutoff, including weekends. ` +
-    `Cups up to the daily quota (${quota.toLocaleString()} for this cutoff) don't qualify for a bonus - only cups above it earn the Printer ` +
-    `and Checker rate (₱${printerRate} and ₱${checkerRate} per cup unless an operator has their own, set below), based on whoever held each role that day. ` +
-    `A day with two shifts: use Assign to enter each shift's cups and name who printed and checked it - ` +
-    `each shift has its own quota, and only the people named on it earn from its cups.`;
+    "Store-wide printed-cup total for every day in this cutoff, including weekends. " +
+    "Cups above the daily quota earn the Printer and the Checker their rate, based on whoever held each role that day.";
 
-  renderCupQuota(data);
+  cupSettingsData = data;
   cupRates = data.cup_rates || {};
-  renderCupRates(data);
+  renderCupSettingsSummary(data);
   renderCupCounts(data.cup_counts, data.cup_operators, data.cup_daily_quota);
-  renderPayrollTable(data.staff);
+  renderPayrollTable(data.staff, !!data.thirteenth_month_applies);
   renderCupBonus(data);
   refreshCreditedState();
 }
@@ -1891,13 +1886,13 @@ async function markPayrollCredited() {
 }
 payrollCreditedBtn.addEventListener("click", markPayrollCredited);
 
-// The daily quota can be raised from a date onward; earlier days keep the quota
-// they had, so a cutoff that was already paid never changes.
-const cupQuotaEditor = document.getElementById("cupQuotaEditor");
-const cupQuotaInput = document.getElementById("cupQuotaInput");
-const cupQuotaFrom = document.getElementById("cupQuotaFrom");
-const cupQuotaStatus = document.getElementById("cupQuotaStatus");
-const cupQuotaHistory = document.getElementById("cupQuotaHistory");
+// ---------------------------------------------------------------------------
+// Cup bonus settings - the daily quota and each operator's Printer / Checker
+// bonus per cup, edited in one popup and saved with one button. A change starts
+// on the date picked; days before it keep what they had, so a bonus already
+// paid never moves (see /api/payroll/cup-settings).
+// ---------------------------------------------------------------------------
+let cupSettingsData = null;
 
 // Each operator's own Printer and Checker bonus per cup, from a date onward.
 let cupRates = {};
@@ -1916,99 +1911,180 @@ function cupRateOn(name, role, dateIso) {
   return rate;
 }
 
-function renderCupRates(data) {
-  const editor = document.getElementById("cupRateEditor");
-  if (!IS_SUPERUSER) return;
-  const names = Object.keys(data.cup_rates || {});
-  if (!names.length) return;
-  editor.classList.remove("hidden");
-  const from = document.getElementById("cupRateFrom");
-  if (!from.value) from.value = isoDate(new Date());
-  const dateLabel = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+const cupDateLabel = (iso) =>
+  new Date(`${iso}T00:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 
-  const rows = document.getElementById("cupRateRows");
-  // keep what is being typed across a reload of the cutoff
-  const typed = {};
-  rows.querySelectorAll("[data-person]").forEach((row) => {
-    if (row.contains(document.activeElement)) {
-      typed[row.dataset.person] = [row.querySelector(".cup-rate-printer").value, row.querySelector(".cup-rate-checker").value];
-    }
-  });
-  rows.innerHTML = names
-    .map((name) => {
-      const r = data.cup_rates[name];
-      const [pv, cv] = typed[name] || [r.printer, r.checker];
-      return `<div class="flex flex-wrap items-center gap-2 text-sm" data-person="${escapeHtml(name)}">
-        <span class="w-24 font-medium truncate">${escapeHtml(name)}</span>
-        <label class="flex items-center gap-1 text-gray-500">Printer ₱<input type="number" step="0.01" min="0" class="cup-rate-printer w-20 border border-gray-300 rounded-md px-2 py-1 text-gray-900" value="${cupRateText(pv)}" /></label>
-        <label class="flex items-center gap-1 text-gray-500">Checker ₱<input type="number" step="0.01" min="0" class="cup-rate-checker w-20 border border-gray-300 rounded-md px-2 py-1 text-gray-900" value="${cupRateText(cv)}" /></label>
-        <button type="button" class="cup-rate-set bg-brand-green text-white text-xs font-semibold rounded-md px-3 py-1 hover:opacity-90 transition">Set</button>
-      </div>`;
-    })
-    .join("");
+// the one line under "Printed cup counts": what is in force, without opening anything
+function renderCupSettingsSummary(data) {
+  const el = document.getElementById("cupSettingsSummary");
+  const btn = document.getElementById("cupSettingsBtn");
+  if (!el || !btn) return;
+  const quota = Number(data.cup_daily_quota ?? 1000).toLocaleString();
+  const rates = Object.keys(data.cup_rates || {})
+    .map((n) => `${escapeHtml(n)} ₱${cupRateText(data.cup_rates[n].printer)} / ₱${cupRateText(data.cup_rates[n].checker)}`)
+    .join(" · ");
+  el.innerHTML = `Quota <b>${quota}</b> cups a day` + (rates ? ` · Printer / Checker per cup: ${rates}` : "");
+  btn.classList.toggle("hidden", !IS_SUPERUSER);
+}
 
-  const history = names
-    .filter((n) => data.cup_rates[n].changes.length)
-    .map((n) =>
-      `<b>${escapeHtml(n)}</b>: ` +
-      data.cup_rates[n].changes
+function renderCupSettingsModal() {
+  const d = cupSettingsData;
+  const names = Object.keys(d.cup_rates || {});
+  const quotaEl = document.getElementById("cupSetQuota");
+  quotaEl.value = d.cup_daily_quota;
+  quotaEl.dataset.was = String(d.cup_daily_quota);
+
+  const input = (cls, value) =>
+    `<span class="inline-flex items-center gap-1 text-gray-400">₱<input type="number" step="0.01" min="0" class="${cls} w-20 border border-gray-300 rounded-md px-2 py-1 text-gray-900" value="${cupRateText(value)}" data-was="${cupRateText(value)}" /></span>`;
+  document.getElementById("cupSetRates").innerHTML = names.length
+    ? names
+        .map((n) => {
+          const r = d.cup_rates[n];
+          return `<tr data-person="${escapeHtml(n)}"><td class="px-3 py-2 font-medium">${escapeHtml(n)}</td>
+            <td class="px-3 py-2">${input("cup-set-printer", r.printer)}</td>
+            <td class="px-3 py-2">${input("cup-set-checker", r.checker)}</td></tr>`;
+        })
+        .join("")
+    : `<tr><td colspan="3" class="px-3 py-3 text-gray-400 italic">No machine operators in this cutoff.</td></tr>`;
+
+  // earlier changes, each one removable
+  const q = d.cup_quota || { baseline: d.cup_daily_quota, changes: [] };
+  const lines = [];
+  lines.push(
+    `<p>Quota: <b>${Number(q.baseline).toLocaleString()}</b> from the start` +
+      q.changes
         .map(
-          (c) => `₱${cupRateText(c.printer)} / ₱${cupRateText(c.checker)} from ${dateLabel(c.effective_from)} ` +
-            `<button type="button" class="cup-rate-remove text-gray-400 hover:text-red-600" data-name="${escapeHtml(n)}" data-from="${c.effective_from}" title="Remove this change" aria-label="Remove this change">&times;</button>`
+          (c) =>
+            ` &rarr; <b>${Number(c.quota).toLocaleString()}</b> from ${cupDateLabel(c.effective_from)} ` +
+            `<button type="button" class="cup-quota-remove text-gray-400 hover:text-red-600" data-from="${c.effective_from}" title="Remove this change" aria-label="Remove this change">&times;</button>`
         )
-        .join(" &rarr; ")
-    );
-  document.getElementById("cupRateHistory").innerHTML = history.length
-    ? `Changes (Printer / Checker): ${history.join(" · ")}. Anyone without a change earns ₱0.15 as Printer and ₱0.10 as Checker.`
-    : "Everyone earns ₱0.15 per cup as Printer and ₱0.10 as Checker until you set their own. A change only applies from the date you pick; earlier cutoffs keep their rates.";
-
-  const status = document.getElementById("cupRateStatus");
-  rows.querySelectorAll(".cup-rate-set").forEach((btn) =>
-    btn.addEventListener("click", async () => {
-      const row = btn.closest("[data-person]");
-      const name = row.dataset.person;
-      const printer = row.querySelector(".cup-rate-printer").value;
-      const checker = row.querySelector(".cup-rate-checker").value;
-      if (!from.value) {
-        status.textContent = "Pick the date it starts.";
-        return;
-      }
-      const ok = await confirmDialog(
-        `${name} earns ₱${printer} per cup as Printer and ₱${checker} as Checker from ${dateLabel(from.value)}. Days before that keep their old rates.`,
-        { title: "Set these bonus rates?", confirmLabel: "Set rates" }
+        .join("") +
+      `</p>`
+  );
+  names
+    .filter((n) => d.cup_rates[n].changes.length)
+    .forEach((n) => {
+      lines.push(
+        `<p><b>${escapeHtml(n)}</b>: ` +
+          d.cup_rates[n].changes
+            .map(
+              (c) =>
+                `₱${cupRateText(c.printer)} / ₱${cupRateText(c.checker)} from ${cupDateLabel(c.effective_from)} ` +
+                `<button type="button" class="cup-rate-remove text-gray-400 hover:text-red-600" data-name="${escapeHtml(n)}" data-from="${c.effective_from}" title="Remove this change" aria-label="Remove this change">&times;</button>`
+            )
+            .join(" &rarr; ") +
+          `</p>`
       );
-      if (!ok) return;
-      status.textContent = "";
-      const res = await fetch("/api/payroll/cup-rate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, printer, checker, effective_from: from.value }),
-      });
-      const out = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        status.textContent = out.message || "Could not set the rates.";
-        return;
-      }
-      status.textContent = `Saved for ${name}.`;
-      setTimeout(() => (status.textContent = ""), 2500);
-      loadPayroll();
-    })
+    });
+  lines.push(`<p class="text-[11px] text-gray-400">Anyone without a change earns ₱0.15 as Printer and ₱0.10 as Checker.</p>`);
+  const hist = document.getElementById("cupSetHistory");
+  hist.innerHTML = lines.join("");
+
+  const reopen = async (url, title, message) => {
+    if (!(await confirmDialog(message, { title, confirmLabel: "Remove" }))) return;
+    const res = await fetch(url, { method: "DELETE" });
+    if (!res.ok) {
+      const err = document.getElementById("cupSetError");
+      err.textContent = (await res.json().catch(() => ({}))).message || "Could not remove it.";
+      err.classList.remove("hidden");
+      return;
+    }
+    await loadPayroll();
+    renderCupSettingsModal();
+  };
+  hist.querySelectorAll(".cup-quota-remove").forEach((btn) =>
+    btn.addEventListener("click", () =>
+      reopen(`/api/payroll/cup-quota/${btn.dataset.from}`, "Remove this quota change?",
+        "Those days go back to the quota before it, and the bonus on any cutoff they fall in is worked out again.")
+    )
   );
-  document.querySelectorAll(".cup-rate-remove").forEach((btn) =>
-    btn.addEventListener("click", async () => {
-      const ok = await confirmDialog("Those days go back to the rates before it, and the bonus on any cutoff they fall in is worked out again.", {
-        title: "Remove this rate change?",
-        confirmLabel: "Remove",
-      });
-      if (!ok) return;
-      const res = await fetch(`/api/payroll/cup-rate/${encodeURIComponent(btn.dataset.name)}/${btn.dataset.from}`, { method: "DELETE" });
-      if (!res.ok) {
-        status.textContent = (await res.json().catch(() => ({}))).message || "Could not remove it.";
-        return;
-      }
-      loadPayroll();
-    })
+  hist.querySelectorAll(".cup-rate-remove").forEach((btn) =>
+    btn.addEventListener("click", () =>
+      reopen(`/api/payroll/cup-rate/${encodeURIComponent(btn.dataset.name)}/${btn.dataset.from}`, "Remove this rate change?",
+        "Those days go back to the rates before it, and the bonus on any cutoff they fall in is worked out again.")
+    )
   );
+}
+
+function openCupSettings() {
+  if (!cupSettingsData || !IS_SUPERUSER) return;
+  document.getElementById("cupSetFrom").value = isoDate(new Date());
+  document.getElementById("cupSetError").classList.add("hidden");
+  renderCupSettingsModal();
+  const modal = document.getElementById("cupSettingsModal");
+  modal.classList.remove("hidden");
+  modal.classList.add("flex");
+}
+
+function closeCupSettings() {
+  const modal = document.getElementById("cupSettingsModal");
+  modal.classList.add("hidden");
+  modal.classList.remove("flex");
+}
+
+async function saveCupSettings() {
+  const err = document.getElementById("cupSetError");
+  const fail = (msg) => {
+    err.textContent = msg;
+    err.classList.remove("hidden");
+  };
+  err.classList.add("hidden");
+  const from = document.getElementById("cupSetFrom").value;
+  if (!from) return fail("Pick the date these changes start.");
+
+  const body = { effective_from: from };
+  const changes = [];
+  const quotaEl = document.getElementById("cupSetQuota");
+  if (quotaEl.value !== quotaEl.dataset.was) {
+    const quota = Number(quotaEl.value);
+    if (quotaEl.value === "" || !Number.isInteger(quota) || quota < 0) return fail("Enter the quota as a whole number of cups.");
+    body.quota = quota;
+    changes.push(`the daily quota is ${quota.toLocaleString()} cups`);
+  }
+  const rates = [];
+  document.querySelectorAll("#cupSetRates tr[data-person]").forEach((tr) => {
+    const printer = tr.querySelector(".cup-set-printer");
+    const checker = tr.querySelector(".cup-set-checker");
+    if (printer.value === printer.dataset.was && checker.value === checker.dataset.was) return;
+    rates.push({ name: tr.dataset.person, printer: printer.value, checker: checker.value });
+    changes.push(`${tr.dataset.person} earns ₱${printer.value} as Printer and ₱${checker.value} as Checker`);
+  });
+  if (rates.length) body.rates = rates;
+  if (!changes.length) return fail("Nothing has changed.");
+
+  const ok = await confirmDialog(
+    `From ${cupDateLabel(from)}: ${changes.join("; ")}. Days before that keep their old settings.`,
+    { title: "Save these cup bonus settings?", confirmLabel: "Save" }
+  );
+  if (!ok) return;
+  const btn = document.getElementById("cupSetSave");
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/payroll/cup-settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) return fail(out.message || "Could not save the settings.");
+    closeCupSettings();
+    loadPayroll();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+if (document.getElementById("cupSettingsModal")) {
+  document.getElementById("cupSettingsBtn").addEventListener("click", openCupSettings);
+  document.getElementById("cupSetCancel").addEventListener("click", closeCupSettings);
+  document.getElementById("cupSetSave").addEventListener("click", saveCupSettings);
+  document.getElementById("cupSettingsModal").addEventListener("click", (e) => {
+    if (e.target.id === "cupSettingsModal") closeCupSettings();
+  });
+  document.addEventListener("keydown", (e) => {
+    const m = document.getElementById("cupSettingsModal");
+    if (e.key === "Escape" && !m.classList.contains("hidden")) closeCupSettings();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -2379,80 +2455,6 @@ function renderCupBonus(data) {
   );
 }
 
-function renderCupQuota(data) {
-  const q = data.cup_quota || { baseline: data.cup_daily_quota, changes: [] };
-  const dateLabel = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-  const steps = [`<b>${q.baseline.toLocaleString()}</b> from the start`].concat(
-    q.changes.map(
-      (c) =>
-        `<b>${c.quota.toLocaleString()}</b> from ${dateLabel(c.effective_from)}` +
-        (IS_SUPERUSER
-          ? ` <button type="button" class="cup-quota-remove text-gray-400 hover:text-red-600" data-from="${c.effective_from}" title="Remove this change" aria-label="Remove this change">&times;</button>`
-          : "")
-    )
-  );
-  cupQuotaHistory.innerHTML = `Quota: ${steps.join(" &rarr; ")}`;
-  cupQuotaHistory.querySelectorAll(".cup-quota-remove").forEach((btn) =>
-    btn.addEventListener("click", async () => {
-      const ok = await confirmDialog("Those days go back to the quota before it, and the bonus on any cutoff they fall in is worked out again.", {
-        title: "Remove this quota change?",
-        confirmLabel: "Remove",
-      });
-      if (!ok) return;
-      const res = await fetch(`/api/payroll/cup-quota/${btn.dataset.from}`, { method: "DELETE" });
-      if (!res.ok) {
-        cupQuotaStatus.textContent = (await res.json().catch(() => ({}))).message || "Could not remove it.";
-        return;
-      }
-      loadPayroll();
-    })
-  );
-  if (!IS_SUPERUSER) return;
-  cupQuotaEditor.classList.remove("hidden");
-  // keep what's being typed across a reload of the cutoff
-  if (document.activeElement !== cupQuotaInput) cupQuotaInput.value = data.cup_daily_quota;
-  if (!cupQuotaFrom.value) cupQuotaFrom.value = isoDate(new Date());
-}
-
-if (document.getElementById("cupQuotaSave")) {
-  document.getElementById("cupQuotaSave").addEventListener("click", async () => {
-    const btn = document.getElementById("cupQuotaSave");
-    cupQuotaStatus.textContent = "";
-    const quota = Number(cupQuotaInput.value);
-    if (!Number.isInteger(quota) || quota < 0 || cupQuotaInput.value === "") {
-      cupQuotaStatus.textContent = "Enter the quota as a whole number of cups.";
-      return;
-    }
-    if (!cupQuotaFrom.value) {
-      cupQuotaStatus.textContent = "Pick the date it starts.";
-      return;
-    }
-    const ok = await confirmDialog(
-      `From ${new Date(`${cupQuotaFrom.value}T00:00:00`).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })} the bonus only counts cups above ${quota.toLocaleString()} a day. Days before that keep their old quota.`,
-      { title: "Change the daily quota?", confirmLabel: "Set quota" }
-    );
-    if (!ok) return;
-    btn.disabled = true;
-    try {
-      const res = await fetch("/api/payroll/cup-quota", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ quota, effective_from: cupQuotaFrom.value }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        cupQuotaStatus.textContent = data.message || "Could not set the quota.";
-        return;
-      }
-      cupQuotaStatus.textContent = "Saved.";
-      setTimeout(() => (cupQuotaStatus.textContent = ""), 2500);
-      loadPayroll();
-    } finally {
-      btn.disabled = false;
-    }
-  });
-}
-
 // Days given their own shifts and named operators this session but not saved
 // yet: date -> [{quantity, printers, checkers}], or [] to go back to the
 // schedule's roles. Sent with the rest of the payroll on Save.
@@ -2511,7 +2513,7 @@ function renderCupCounts(cupRows, operators, quota) {
     input.value = custom ? shifts.reduce((n, sh) => n + Number(sh.quantity || 0), 0) : row.quantity;
     input.dataset.date = row.date;
     input.disabled = !IS_SUPERUSER || custom;
-    input.title = custom ? "This day's cups are entered per shift - use Assign to change them" : "";
+    input.title = custom ? "This day's cups were entered per shift - use Edit to change them" : "";
     input.className =
       "cup-input w-20 text-sm border border-gray-300 rounded-md px-2 py-1 focus:outline-none focus:ring-2 focus:ring-brand-blue disabled:bg-gray-50 disabled:text-gray-500";
     td.appendChild(input);
@@ -2529,11 +2531,12 @@ function renderCupCounts(cupRows, operators, quota) {
           )
           .join("")
       : "";
-    const label = custom ? "Edit" : "Assign";
+    // an ordinary day is just its total; only a day that already has shifts
+    // saved against it keeps a way back in
     sd.innerHTML =
       lines +
-      (IS_SUPERUSER
-        ? `<button type="button" class="cup-shift-btn text-[10px] ${staged ? "text-amber-600" : "text-brand-blue"} hover:underline" data-date="${row.date}">${label}${staged ? " · unsaved" : ""}</button>`
+      (IS_SUPERUSER && custom
+        ? `<button type="button" class="cup-shift-btn text-[10px] ${staged ? "text-amber-600" : "text-brand-blue"} hover:underline" data-date="${row.date}">Edit${staged ? " · unsaved" : ""}</button>`
         : "");
     shiftRow.appendChild(sd);
   });
@@ -2553,10 +2556,11 @@ function renderCupCounts(cupRows, operators, quota) {
 let cupShiftEditing = []; // [{quantity, printers, checkers}] being edited
 
 function cupShiftChips(role, shiftIndex, picked) {
-  return cupOperators
+  const everyone = [...new Set([...cupOperators, ...cupShiftEditing.flatMap((sh) => [...sh.printers, ...sh.checkers])])];
+  return everyone
     .map(
       (name) => `<label class="inline-flex items-center gap-1.5 text-sm border rounded-full px-2.5 py-1 cursor-pointer ${picked.includes(name) ? "bg-blue-50 border-brand-blue text-brand-blue" : "border-gray-300 text-gray-600"}">
-        <input type="checkbox" class="cup-shift-pick" data-shift="${shiftIndex}" data-role="${role}" value="${escapeHtml(name)}" ${picked.includes(name) ? "checked" : ""} />${escapeHtml(name)}<span class="text-[10px] text-gray-400">₱${cupRateText(cupRateOn(name, role === "printers" ? "Printer" : "Checker", cupShiftDate))}</span></label>`
+        <input type="checkbox" class="cup-shift-pick" data-shift="${shiftIndex}" data-role="${role}" value="${escapeHtml(name)}" ${picked.includes(name) ? "checked" : ""} />${escapeHtml(name)}${cupRates[name] ? `<span class="text-[10px] text-gray-400">₱${cupRateText(cupRateOn(name, role === "printers" ? "Printer" : "Checker", cupShiftDate))}</span>` : ""}</label>`
     )
     .join("");
 }
@@ -2688,6 +2692,7 @@ if (document.getElementById("cupShiftModal")) {
 function computeRowTotals(row) {
   const otHours = parseFloat(row.querySelector(".ot-hours-input").value) || 0;
   const manualBonus = parseFloat(row.querySelector(".manual-bonus-input").value) || 0;
+  const thirteenth = parseFloat(row.querySelector(".thirteenth-input")?.value) || 0;
   const sss = parseFloat(row.querySelector(".sss-input").value) || 0;
   const pagibig = parseFloat(row.querySelector(".pagibig-input").value) || 0;
   const philhealth = parseFloat(row.querySelector(".philhealth-input").value) || 0;
@@ -2706,7 +2711,7 @@ function computeRowTotals(row) {
   const basePay = parseFloat(row.dataset.basePay) || 0;
   const holidayPay = parseFloat(row.dataset.holidayPay) || 0;
   const bonus = parseFloat(row.dataset.bonus) || 0;
-  const netPay = basePay + holidayPay + otPay + bonus + manualBonus - totalDeductions;
+  const netPay = basePay + holidayPay + otPay + bonus + manualBonus + thirteenth - totalDeductions;
 
   row.querySelector(".ot-pay-cell").textContent = formatMoney(otPay);
   row.querySelector(".undertime-pay-cell").textContent = formatMoney(undertimeDed);
@@ -2729,7 +2734,7 @@ function computeRowTotals(row) {
 
 function computeGrandTotals() {
   const totals = {
-    days: 0, base: 0, holiday: 0, bonus: 0, manualBonus: 0, otHours: 0, otPay: 0,
+    days: 0, base: 0, holiday: 0, bonus: 0, manualBonus: 0, thirteenth: 0, otHours: 0, otPay: 0,
     undertimeHours: 0, undertimeDed: 0,
     sss: 0, pagibig: 0, philhealth: 0, hmo: 0, errorDed: 0, cashAdvance: 0, absenceDed: 0, ded: 0, net: 0,
   };
@@ -2739,6 +2744,7 @@ function computeGrandTotals() {
     const holiday = parseFloat(row.dataset.holidayPay) || 0;
     const bonus = parseFloat(row.dataset.bonus) || 0;
     const manualBonus = parseFloat(row.querySelector(".manual-bonus-input").value) || 0;
+    const thirteenth = parseFloat(row.querySelector(".thirteenth-input")?.value) || 0;
     const otHours = parseFloat(row.querySelector(".ot-hours-input").value) || 0;
     const sss = parseFloat(row.querySelector(".sss-input").value) || 0;
     const pagibig = parseFloat(row.querySelector(".pagibig-input").value) || 0;
@@ -2752,13 +2758,14 @@ function computeGrandTotals() {
     const undertimeDed = undertimeHours * (parseFloat(row.dataset.undertimeRate) || 0);
     const ded =
       sss + pagibig + philhealth + hmo + errorDed + cashAdvance + absenceDed + undertimeDed;
-    const net = base + holiday + otPay + bonus + manualBonus - ded;
+    const net = base + holiday + otPay + bonus + manualBonus + thirteenth - ded;
 
     totals.days += parseFloat(row.dataset.days) || 0;
     totals.base += base;
     totals.holiday += holiday;
     totals.bonus += bonus;
     totals.manualBonus += manualBonus;
+    totals.thirteenth += thirteenth;
     totals.otHours += otHours;
     totals.otPay += otPay;
     totals.undertimeHours += undertimeHours;
@@ -2783,6 +2790,8 @@ function computeGrandTotals() {
   foot.querySelector(".totals-holiday").textContent = formatMoney(totals.holiday);
   foot.querySelector(".totals-bonus").textContent = formatMoney(totals.bonus);
   foot.querySelector(".totals-manual-bonus").textContent = formatMoney(totals.manualBonus);
+  const foot13 = foot.querySelector(".totals-thirteenth");
+  if (foot13) foot13.textContent = formatMoney(totals.thirteenth);
   foot.querySelector(".totals-ot-hours").textContent = totals.otHours;
   foot.querySelector(".totals-ot-pay").textContent = formatMoney(totals.otPay);
   foot.querySelector(".totals-undertime-hours").textContent = totals.undertimeHours;
@@ -2809,6 +2818,7 @@ function renderPayrollFooter() {
       <td class="px-3 py-3 totals-holiday whitespace-nowrap"></td>
       <td class="px-3 py-3 totals-bonus whitespace-nowrap"></td>
       <td class="px-3 py-3 totals-manual-bonus whitespace-nowrap"></td>
+      ${payrollHas13th ? `<td class="px-3 py-3 totals-thirteenth whitespace-nowrap"></td>` : ""}
       <td class="px-3 py-3 totals-ot-hours"></td>
       <td class="px-3 py-3 totals-ot-pay whitespace-nowrap"></td>
       <td class="px-3 py-3 totals-undertime-hours"></td>
@@ -2899,9 +2909,13 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !bankModal.classList.contains("hidden")) closeBankModal();
 });
 
-function renderPayrollTable(staffList) {
+let payrollHas13th = false;
+
+function renderPayrollTable(staffList, has13th = false) {
+  payrollHas13th = has13th;
   const headers = [
     "Name", "Net Pay", "Role", "Days", "Base Pay", "Holiday Pay", "Cup Bonus", "Bonus",
+    ...(has13th ? ["13th Month"] : []),
     `OT Hrs`, `OT Pay (×₱${currentOtRate})`, "Undertime Hrs", "Undertime Ded.",
     "SSS", "Pag-IBIG", "PhilHealth", "HMO", "Printing Errors",
     "Cash Advance", "Absence Ded.", "Total Ded.",
@@ -2972,6 +2986,23 @@ function renderPayrollTable(staffList) {
     // discretionary bonus - hand-entered, available to everyone (unlike
     // the cup bonus above, which only machine operators earn)
     tr.appendChild(inputCell("manual-bonus-input", p.manual_bonus));
+
+    // 13th month pay (December 10th payroll): what the year's schedule works
+    // out to, editable - set it to 0 for someone who doesn't get it
+    if (has13th) {
+      const td13 = inputCell("thirteenth-input", p.thirteenth_month);
+      const in13 = td13.querySelector("input");
+      in13.title = p.gets_13th_month
+        ? `Worked out from this year's schedule: ${formatMoney(p.thirteenth_month_default)}`
+        : "Not included by default - type an amount to pay it";
+      if (!p.gets_13th_month && !Number(p.thirteenth_month)) {
+        const note = document.createElement("p");
+        note.className = "text-[10px] text-gray-400 mt-0.5 whitespace-nowrap";
+        note.textContent = "not included";
+        td13.appendChild(note);
+      }
+      tr.appendChild(td13);
+    }
 
     function inputCell(cls, value) {
       const td = document.createElement("td");
@@ -3071,6 +3102,7 @@ async function savePayrollData() {
       error_deduction: tr.querySelector(".error-deduction-input").value,
       cash_advance: tr.querySelector(".cash-advance-input").value,
       manual_bonus: tr.querySelector(".manual-bonus-input").value,
+      thirteenth_month: tr.querySelector(".thirteenth-input")?.value ?? "",
     }));
 
     const year = payrollYearSelect.value;
@@ -3313,6 +3345,9 @@ function employeeCardHtml(s) {
         <input class="phone-input w-full border border-gray-300 rounded-md px-2 py-1.5 mt-0.5 text-sm" value="${escapeHtml(s.phone)}" /></label>
       <label class="block"><span class="text-gray-500">Email</span>
         <input type="email" class="email-input w-full border border-gray-300 rounded-md px-2 py-1.5 mt-0.5 text-sm" value="${escapeHtml(s.email)}" /></label>
+      <label class="flex items-center gap-2 col-span-2 md:col-span-4 text-sm text-gray-700">
+        <input type="checkbox" class="gets-13th-input rounded border-gray-300 text-brand-blue focus:ring-brand-blue"${s.gets_13th_month === false ? "" : " checked"} />
+        Gets 13th month pay <span class="text-xs text-gray-400">(filled in on the December 10 payroll)</span></label>
       <label class="block col-span-2 md:col-span-4"><span class="text-gray-500">Address</span>
         <textarea class="address-input w-full border border-gray-300 rounded-md px-2 py-1.5 mt-0.5 text-sm" rows="2">${escapeHtml(s.address)}</textarea></label>
     </div>
@@ -4062,6 +4097,7 @@ async function saveEmployee(card, name) {
       start_date: card.querySelector(".start-date-input").value,
       birthday: card.querySelector(".birthday-input").value,
       address: card.querySelector(".address-input").value,
+      gets_13th_month: card.querySelector(".gets-13th-input").checked,
       default_sss: card.querySelector(".sss-default-input").value,
       default_pagibig: card.querySelector(".pagibig-default-input").value,
       default_philhealth: card.querySelector(".philhealth-default-input").value,

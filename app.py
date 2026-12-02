@@ -137,6 +137,17 @@ def cup_quota_on(changes, day_iso):
         quota = q
     return quota
 
+# The 13th month is paid with this payday's payroll (December 10th).
+THIRTEENTH_MONTH_PAYDAY = (12, 10)
+
+
+def cup_bonus_active(staff_row, on_or_before_iso):
+    """Whether someone still earns the cup bonus at the end of a stretch of days:
+    no switch-off date, or one that comes after it."""
+    off = staff_row.get("cup_bonus_off_from")
+    return not off or off > on_or_before_iso
+
+
 def fetch_cup_rate_changes(cur):
     """{staff_id: [(effective_from ISO, printer, checker)]}, oldest first."""
     cur.execute(
@@ -282,6 +293,22 @@ def init_db():
     # schedules and 13th month all reference these rows
     cur.execute("ALTER TABLE staff ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE")
     cur.execute("ALTER TABLE staff ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ")
+    # Two payroll switches. Each is added once; the moment it is added, James and
+    # Chris - who have not started on the machines / are not part of this year's
+    # 13th month - are set the way the owner asked, and from then on it is only
+    # edited from the app.
+    #  cup_bonus_off_from: ISO date. From that day a person earns no cup bonus
+    #    (days before it are paid as they were). NULL = earns it.
+    #  gets_13th_month: whether the 13th month column starts filled in for them.
+    cur.execute(
+        "SELECT 1 FROM information_schema.columns WHERE table_name='staff' AND column_name='cup_bonus_off_from'"
+    )
+    first_boot = cur.fetchone() is None
+    cur.execute("ALTER TABLE staff ADD COLUMN IF NOT EXISTS cup_bonus_off_from TEXT")
+    cur.execute("ALTER TABLE staff ADD COLUMN IF NOT EXISTS gets_13th_month BOOLEAN NOT NULL DEFAULT TRUE")
+    if first_boot:
+        cur.execute("UPDATE staff SET cup_bonus_off_from='2026-11-25' WHERE name IN ('James','Chris')")
+        cur.execute("UPDATE staff SET gets_13th_month=FALSE WHERE name IN ('James','Chris')")
     # per-person app access, superuser-editable only (Employees tab). A
     # manager bypasses these entirely - they're for reining in what a
     # regular staff account can open, not for restricting managers.
@@ -502,6 +529,9 @@ def init_db():
     # computed from cup counts rather than typed in
     cur.execute("ALTER TABLE payroll_extras ADD COLUMN IF NOT EXISTS manual_bonus REAL NOT NULL DEFAULT 0")
     cur.execute("ALTER TABLE payroll_extras ADD COLUMN IF NOT EXISTS undertime_hours REAL NOT NULL DEFAULT 0")
+    # 13th month pay included in this cutoff. NULL = not entered yet, so the
+    # payroll shows what the year's schedule works out to; a saved figure wins.
+    cur.execute("ALTER TABLE payroll_extras ADD COLUMN IF NOT EXISTS thirteenth_month REAL")
     # login accounts. staff_name is NULL for the superuser (not a staff
     # member with a schedule/payroll record - just the app owner). Staff
     # logins are managed from their Employees card (login-eligible tick +
@@ -2381,7 +2411,7 @@ def holiday_pay_lines(person, per_day_rate, holidays, labels, worked_dates):
     return lines
 
 
-def cup_bonus_lines(sid, role_days, cup_counts, custom_days, quota_changes, rate_changes):
+def cup_bonus_lines(sid, role_days, cup_counts, custom_days, quota_changes, rate_changes, off_from=None):
     """Every peso of one person's cup bonus, one line per day (or per shift on
     a day with named shifts): the cups, the quota, what is left over, the rate
     and the amount. The payroll adds these up and the Cup Bonus page shows
@@ -2392,6 +2422,8 @@ def cup_bonus_lines(sid, role_days, cup_counts, custom_days, quota_changes, rate
     lines = []
 
     def add(d_iso, shift_no, role, cups, source):
+        if off_from and d_iso >= off_from:  # no bonus from this day on
+            return
         quota = cup_quota_on(quota_changes, d_iso)
         qualifying = max(0, cups - quota)
         rate = cup_rate_on(rate_changes, sid, d_iso, role)
@@ -2420,10 +2452,16 @@ def compute_payroll(db, start, end, pay_date):
     cur = db.cursor()
     cur.execute(
         """SELECT id, name, full_name, role, category, daily_rate, monthly_salary,
-                  default_sss, default_pagibig, default_philhealth, default_hmo
+                  default_sss, default_pagibig, default_philhealth, default_hmo,
+                  cup_bonus_off_from, gets_13th_month
            FROM staff WHERE active"""
     )
     staff_rows = sorted((dict(r) for r in cur.fetchall()), key=payroll_order)
+    off_from_by_id = {s["id"]: s.get("cup_bonus_off_from") for s in staff_rows}
+    # who earns the cup bonus in this cutoff (printing side, and not switched off)
+    bonus_people = {
+        s["id"] for s in staff_rows if schedule_group(s) == "printing" and cup_bonus_active(s, end.isoformat())
+    }
 
     cur.execute(
         "SELECT staff_id, date, shift_label FROM schedule WHERE date BETWEEN %s AND %s",
@@ -2442,7 +2480,8 @@ def compute_payroll(db, start, end, pay_date):
             continue
         days_worked[r["staff_id"]] += SHIFT_DAY_FRACTION.get(r["shift_label"], 1.0)
         dates_worked[r["staff_id"]].add(date.fromisoformat(r["date"]))
-        if r["shift_label"] in CUP_BONUS_RATE:
+        off = off_from_by_id.get(r["staff_id"])
+        if r["shift_label"] in CUP_BONUS_RATE and not (off and r["date"] >= off):
             cup_shifts[r["staff_id"]].append((r["date"], r["shift_label"]))
 
     # ---- holidays that apply to this cutoff (on, and not before the start date)
@@ -2475,14 +2514,15 @@ def compute_payroll(db, start, end, pay_date):
     # offered against, and what a day without one is paid on
     scheduled_roles = {}
     for r in schedule_rows:
-        if r["shift_label"] in CUP_BONUS_RATE and r["staff_id"] in name_by_id:
+        off = off_from_by_id.get(r["staff_id"])
+        if r["shift_label"] in CUP_BONUS_RATE and r["staff_id"] in name_by_id and not (off and r["date"] >= off):
             scheduled_roles.setdefault(r["date"], {"Printer": [], "Checker": []})[r["shift_label"]].append(
                 name_by_id[r["staff_id"]]
             )
 
     cur.execute(
         "SELECT staff_id, ot_hours, undertime_hours, sss, pagibig, philhealth, hmo, "
-        "error_deduction, cash_advance, manual_bonus "
+        "error_deduction, cash_advance, manual_bonus, thirteenth_month "
         "FROM payroll_extras WHERE pay_date=%s",
         (pay_date.isoformat(),),
     )
@@ -2495,6 +2535,14 @@ def compute_payroll(db, start, end, pay_date):
         "SELECT staff_id, SUM(COALESCE(installment, 0)) AS installment FROM cash_advances GROUP BY staff_id"
     )
     installments = {r["staff_id"]: float(r["installment"] or 0) for r in cur.fetchall()}
+
+    # 13th month pay rides along on the December 10th payroll only
+    thirteenth_applies = (pay_date.month, pay_date.day) == THIRTEENTH_MONTH_PAYDAY
+    thirteenth_computed = {}
+    if thirteenth_applies:
+        thirteenth_computed = {
+            r["name"]: r["thirteenth_month"] for r in compute_thirteenth_month(db, pay_date.year)["staff"]
+        }
 
     results = []
     for s in staff_rows:
@@ -2516,7 +2564,9 @@ def compute_payroll(db, start, end, pay_date):
         holiday_lines = holiday_pay_lines(s, per_day_rate, holidays, schedule_labels, worked_window.get(sid, set()))
         holiday_pay = sum(l["amount"] for l in holiday_lines)
 
-        bonus_lines = cup_bonus_lines(sid, cup_shifts[sid], cup_counts, custom_days, quota_changes, rate_changes)
+        bonus_lines = cup_bonus_lines(
+            sid, cup_shifts[sid], cup_counts, custom_days, quota_changes, rate_changes, off_from_by_id.get(sid)
+        )
         bonus = sum(l["amount"] for l in bonus_lines)
 
         # once a cutoff has been saved (a payroll_extras row exists), its
@@ -2553,6 +2603,14 @@ def compute_payroll(db, start, end, pay_date):
             # instalment is the remainder, not an overpayment)
             cash_advance = round(min(installments.get(sid, 0) or outstanding_before, outstanding_before), 2)
             manual_bonus = 0
+        # 13th month: what the year's schedule works out to (nothing for someone
+        # switched off), until a figure has been saved for this payroll
+        thirteenth_month = 0.0
+        thirteenth_default = 0.0
+        if thirteenth_applies:
+            thirteenth_default = thirteenth_computed.get(s["name"], 0.0) if s.get("gets_13th_month") else 0.0
+            saved_13th = (extras or {}).get("thirteenth_month")
+            thirteenth_month = saved_13th if saved_13th is not None else thirteenth_default
         ot_pay = ot_hours * OT_HOURLY_RATE
         undertime_rate = _undertime_hourly_rate(s)
         undertime_deduction = undertime_hours * undertime_rate
@@ -2560,7 +2618,7 @@ def compute_payroll(db, start, end, pay_date):
             sss + pagibig + philhealth + hmo + error_deduction + cash_advance
             + absence_deduction + undertime_deduction
         )
-        net_pay = base_pay + holiday_pay + ot_pay + bonus + manual_bonus - total_deductions
+        net_pay = base_pay + holiday_pay + ot_pay + bonus + manual_bonus + thirteenth_month - total_deductions
 
         results.append(
             {
@@ -2576,11 +2634,14 @@ def compute_payroll(db, start, end, pay_date):
                 "holiday_lines": holiday_lines,
                 # cup bonus - the machine operators, which includes anyone on the
                 # printing side by role (James), so he can be named on a shift
-                "has_bonus": schedule_group(s) == "printing",
+                "has_bonus": sid in bonus_people,
                 "bonus": round(bonus, 2),
                 # the lines behind it, for the Cup Bonus page - printing side only
-                "bonus_lines": bonus_lines if schedule_group(s) == "printing" else [],
+                "bonus_lines": bonus_lines if sid in bonus_people else [],
                 "manual_bonus": manual_bonus,
+                "thirteenth_month": round(float(thirteenth_month or 0), 2),
+                "thirteenth_month_default": round(float(thirteenth_default or 0), 2),
+                "gets_13th_month": bool(s.get("gets_13th_month")),
                 "ot_hours": ot_hours,
                 "ot_pay": round(ot_pay, 2),
                 "undertime_hours": undertime_hours,
@@ -2642,7 +2703,8 @@ def compute_payroll(db, start, end, pay_date):
             for d, h in sorted(holidays_all.items())
         ],
         "holiday_settings": {"enabled": hol_settings["enabled"], "pay_from": hol_settings["pay_from"].isoformat()},
-        "cup_operators": [s["name"] for s in staff_rows if schedule_group(s) == "printing"],
+        "thirteenth_month_applies": thirteenth_applies,
+        "cup_operators": [s["name"] for s in staff_rows if s["id"] in bonus_people],
         # each operator's rates: what applies at the end of this cutoff, and
         # the dated changes behind it
         "cup_rates": {
@@ -2654,7 +2716,7 @@ def compute_payroll(db, start, end, pay_date):
                 ],
             }
             for s in staff_rows
-            if schedule_group(s) == "printing"
+            if s["id"] in bonus_people
         },
         "ot_rate": OT_HOURLY_RATE,
         "cup_bonus_rate": CUP_BONUS_RATE,
@@ -3423,7 +3485,9 @@ STAFF_EDITABLE_FIELDS = {
     "default_sss", "default_pagibig", "default_philhealth", "default_hmo",
     "sss_id", "pagibig_id", "philhealth_id", "hmo_id",
     "bank_name", "bank_account_name", "bank_account_number",
+    "gets_13th_month",
 }
+STAFF_BOOLEAN_FIELDS = {"gets_13th_month"}
 STAFF_NUMERIC_FIELDS = {
     "daily_rate", "monthly_salary", "default_sss", "default_pagibig", "default_philhealth", "default_hmo",
 }
@@ -3443,6 +3507,7 @@ def api_staff_list():
                   bank_name, bank_account_name, bank_account_number,
                   staff.active, staff.archived_at,
                   staff.can_access_cup_printing_app, staff.can_access_admin_app, staff.can_edit_cup_printing,
+                  staff.gets_13th_month,
                   COALESCE(app_users.login_enabled, FALSE) AS login_enabled,
                   (app_users.pin_hash IS NOT NULL) AS has_pin
            FROM staff
@@ -3733,6 +3798,8 @@ def api_staff_update(name):
             if value is None:
                 return jsonify({"status": "error", "message": "Employment must be Permanent or Part time"}), 400
             updates[field] = value
+        elif field in STAFF_BOOLEAN_FIELDS:
+            updates[field] = value is True or str(value).lower() in ("true", "1", "on", "yes")
         elif field in STAFF_INTEGER_FIELDS:
             updates[field] = int(value) if value not in (None, "") else None
         elif field in STAFF_NUMERIC_FIELDS:
@@ -9722,6 +9789,76 @@ def api_payroll_cup_quota_set():
     return jsonify({"status": "ok"})
 
 
+@app.route("/api/payroll/cup-settings", methods=["POST"])
+@superuser_required
+def api_payroll_cup_settings_set():
+    """The Cup bonus settings popup: the daily quota and each operator's Printer
+    and Checker rate, all from one date onward, saved together or not at all.
+    Anything left out (or sent as it already is) is not touched, and days before
+    the date keep the settings they had."""
+    data = request.get_json(force=True)
+    effective_from = (data.get("effective_from") or "").strip()
+    try:
+        date.fromisoformat(effective_from)
+    except ValueError:
+        return jsonify({"status": "error", "message": "Pick the date these changes start."}), 400
+
+    quota = None
+    if str(data.get("quota", "")).strip() != "":
+        try:
+            quota = int(str(data.get("quota")).strip().replace(",", ""))
+            if not 0 <= quota <= 1_000_000:
+                raise ValueError
+        except (TypeError, ValueError):
+            return jsonify({"status": "error", "message": "Quota needs to be a whole number of cups."}), 400
+
+    roster_now = roster_by_name(False)
+    rate_rows = []
+    for item in data.get("rates") or []:
+        person = roster_now.get(item.get("name"))
+        if person is None or schedule_group(person) != "printing":
+            return jsonify({"status": "error", "message": "Pick a machine operator."}), 400
+        try:
+            rate_rows.append((person, _cup_rate_value(item.get("printer"), "Printer"), _cup_rate_value(item.get("checker"), "Checker")))
+        except ValueError as exc:
+            return jsonify({"status": "error", "message": f"{person['name']}: {exc}"}), 400
+
+    db = get_db()
+    cur = db.cursor()
+    who = session.get("display_name") or "Unknown"
+    changes = {}
+    if quota is not None:
+        before = cup_quota_on(fetch_cup_quota_changes(cur), effective_from)
+        if before != quota:
+            cur.execute(
+                """INSERT INTO cup_quota_changes (effective_from, quota, set_by) VALUES (%s,%s,%s)
+                   ON CONFLICT (effective_from) DO UPDATE SET quota=EXCLUDED.quota, set_by=EXCLUDED.set_by, set_at=NOW()""",
+                (effective_from, quota, who),
+            )
+            changes["quota"] = {"from": before, "to": quota}
+    rates_before = fetch_cup_rate_changes(cur)
+    for person, printer, checker in rate_rows:
+        was = (
+            cup_rate_on(rates_before, person["id"], effective_from, "Printer"),
+            cup_rate_on(rates_before, person["id"], effective_from, "Checker"),
+        )
+        if was == (printer, checker):
+            continue
+        cur.execute(
+            """INSERT INTO cup_rate_changes (staff_id, effective_from, printer_rate, checker_rate, set_by)
+               VALUES (%s,%s,%s,%s,%s)
+               ON CONFLICT (staff_id, effective_from) DO UPDATE SET
+                 printer_rate=EXCLUDED.printer_rate, checker_rate=EXCLUDED.checker_rate,
+                 set_by=EXCLUDED.set_by, set_at=NOW()""",
+            (person["id"], effective_from, printer, checker, who),
+        )
+        changes[person["name"]] = {"printer": {"from": was[0], "to": printer}, "checker": {"from": was[1], "to": checker}}
+    if changes:
+        record_audit(cur, "Set cup bonus settings", f"from {effective_from}", changes)
+    db.commit()
+    return jsonify({"status": "ok", "changed": bool(changes)})
+
+
 @app.route("/api/payroll/cup-quota/<effective_from>", methods=["DELETE"])
 @superuser_required
 def api_payroll_cup_quota_delete(effective_from):
@@ -10124,7 +10261,7 @@ def api_payroll_save():
     # "who changed this and what was it before?" actually matters
     cur.execute(
         """SELECT staff.name, ot_hours, undertime_hours, sss, pagibig, philhealth, hmo,
-                  error_deduction, cash_advance, manual_bonus
+                  error_deduction, cash_advance, manual_bonus, thirteenth_month
            FROM payroll_extras JOIN staff ON staff.id = payroll_extras.staff_id
            WHERE pay_date=%s""",
         (pay_date,),
@@ -10146,7 +10283,7 @@ def api_payroll_save():
 
     PAYROLL_FIELDS = (
         "ot_hours", "undertime_hours", "sss", "pagibig", "philhealth", "hmo",
-        "error_deduction", "cash_advance", "manual_bonus",
+        "error_deduction", "cash_advance", "manual_bonus", "thirteenth_month",
     )
     changes = {}
 
@@ -10167,14 +10304,18 @@ def api_payroll_save():
 
         cur.execute("SELECT id FROM staff WHERE name=%s", (name,))
         staff_id = cur.fetchone()["id"]
+        # blank / not sent = nothing entered, so the payroll keeps working it out
+        raw_13th = row.get("thirteenth_month")
+        thirteenth_value = None if raw_13th in (None, "") else max(0.0, float(raw_13th))
         cur.execute(
-            """INSERT INTO payroll_extras (staff_id, pay_date, ot_hours, undertime_hours, sss, pagibig, philhealth, hmo, error_deduction, cash_advance, manual_bonus)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            """INSERT INTO payroll_extras (staff_id, pay_date, ot_hours, undertime_hours, sss, pagibig, philhealth, hmo, error_deduction, cash_advance, manual_bonus, thirteenth_month)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                ON CONFLICT(staff_id, pay_date) DO UPDATE SET
                  ot_hours=excluded.ot_hours, undertime_hours=excluded.undertime_hours,
                  sss=excluded.sss, pagibig=excluded.pagibig,
                  philhealth=excluded.philhealth, hmo=excluded.hmo, error_deduction=excluded.error_deduction,
-                 cash_advance=excluded.cash_advance, manual_bonus=excluded.manual_bonus""",
+                 cash_advance=excluded.cash_advance, manual_bonus=excluded.manual_bonus,
+                 thirteenth_month=excluded.thirteenth_month""",
             (
                 staff_id,
                 pay_date,
@@ -10187,6 +10328,7 @@ def api_payroll_save():
                 float(row.get("error_deduction") or 0),
                 float(row.get("cash_advance") or 0),
                 float(row.get("manual_bonus") or 0),
+                thirteenth_value,
             ),
         )
 

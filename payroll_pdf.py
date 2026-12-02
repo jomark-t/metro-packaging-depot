@@ -93,6 +93,8 @@ def _payslip_rows(person, ot_rate):
         rows.append(("Cup bonus", _money(person["bonus"])))
     if person.get("manual_bonus"):
         rows.append(("Bonus", _money(person["manual_bonus"])))
+    if person.get("thirteenth_month"):
+        rows.append(("13th month pay", _money(person["thirteenth_month"])))
     rows.append((f"OT ({person['ot_hours']:g} h &times; {_money(ot_rate)})", _money(person["ot_pay"])))
 
     deductions_start = len(rows)
