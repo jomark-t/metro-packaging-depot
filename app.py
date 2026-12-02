@@ -2277,16 +2277,18 @@ def fetch_cup_day_shifts(cur, start_iso, end_iso):
 # ---------------------------------------------------------------------------
 # Holidays and holiday pay
 #
-#   Regular holiday        worked: 200% of the day     not worked: 100%
+#   Regular holiday        worked: 200% of the day     not worked: no work, no pay
+#                          (or 100%, if "pay regular holidays not worked" is switched on)
 #   Special non-working    worked: 130% of the day     not worked: no work, no pay
 #
 # Base pay already counts a worked day at 100%, so holiday pay is only the part
 # on top of it - its own payslip line. Two groups differ on a day not worked,
 # and that difference is decided here and only here:
 #
-#   daily-rate staff  a regular holiday not worked is paid (+100% of the day)
-#                     if they worked in the 7 days before it; a special
-#                     non-working day not worked is not paid.
+#   daily-rate staff  a holiday not worked is not paid (no work, no pay). Only
+#                     when "pay regular holidays not worked" is switched on is
+#                     a regular one paid (+100% of the day) - and then only if
+#                     they worked in the 7 days before it.
 #   the salaried      the monthly salary already pays every day, so nothing is
 #   manager           added for a holiday not worked and it is never counted as
 #                     an absence; a holiday worked adds the premium on top.
@@ -2356,15 +2358,24 @@ def seed_standard_holidays(cur, year, set_by="standard list"):
 
 
 def holiday_settings(cur):
-    """{enabled, pay_from}: whether holiday pay is switched on, and the first
-    date it applies to (earlier cutoffs are left exactly as they were)."""
-    cur.execute("SELECT key, value FROM payroll_settings WHERE key IN ('holiday_pay_enabled', 'holiday_pay_from')")
+    """{enabled, pay_from, pay_unworked}: whether holiday pay is switched on, the
+    first date it applies to (earlier cutoffs are left exactly as they were), and
+    whether a regular holiday that was not worked is still paid (off: no work, no
+    pay)."""
+    cur.execute(
+        "SELECT key, value FROM payroll_settings "
+        "WHERE key IN ('holiday_pay_enabled', 'holiday_pay_from', 'holiday_pay_unworked')"
+    )
     saved = {r["key"]: r["value"] for r in cur.fetchall()}
     try:
         pay_from = date.fromisoformat(saved["holiday_pay_from"])
     except (KeyError, ValueError):
         pay_from = HOLIDAY_PAY_DEFAULT_FROM
-    return {"enabled": saved.get("holiday_pay_enabled", "1") != "0", "pay_from": pay_from}
+    return {
+        "enabled": saved.get("holiday_pay_enabled", "1") != "0",
+        "pay_from": pay_from,
+        "pay_unworked": saved.get("holiday_pay_unworked", "0") == "1",
+    }
 
 
 def fetch_holidays(cur, start, end):
@@ -2373,7 +2384,7 @@ def fetch_holidays(cur, start, end):
     return {r["date"]: {"name": r["name"], "type": r["type"]} for r in cur.fetchall()}
 
 
-def holiday_pay_lines(person, per_day_rate, holidays, labels, worked_dates):
+def holiday_pay_lines(person, per_day_rate, holidays, labels, worked_dates, pay_unworked=False):
     """What one person is owed for holidays: one line per holiday in the
     cutoff, each with the status that explains the amount (see the rules
     above). `labels` maps (staff id, ISO date) to that day's shift;
@@ -2396,6 +2407,8 @@ def holiday_pay_lines(person, per_day_rate, holidays, labels, worked_dates):
                 status = "worked - double pay"
             elif salaried:
                 status = "not worked - paid in the monthly salary"
+            elif not pay_unworked:
+                status = "not worked - no work, no pay"
             elif any(0 < (day - d).days <= HOLIDAY_LOOKBACK_DAYS for d in worked_dates):
                 amount = per_day_rate * HOLIDAY_REGULAR_EXTRA
                 status = "not worked - holiday pay"
@@ -2561,7 +2574,9 @@ def compute_payroll(db, start, end, pay_date):
             base_pay = worked * (s["daily_rate"] or 0)
             per_day_rate = s["daily_rate"] or 0
             absence_deduction = 0
-        holiday_lines = holiday_pay_lines(s, per_day_rate, holidays, schedule_labels, worked_window.get(sid, set()))
+        holiday_lines = holiday_pay_lines(
+            s, per_day_rate, holidays, schedule_labels, worked_window.get(sid, set()), hol_settings["pay_unworked"]
+        )
         holiday_pay = sum(l["amount"] for l in holiday_lines)
 
         bonus_lines = cup_bonus_lines(
@@ -2702,7 +2717,11 @@ def compute_payroll(db, start, end, pay_date):
             {"date": d.isoformat(), "name": h["name"], "type": h["type"], "applies": d in holidays}
             for d, h in sorted(holidays_all.items())
         ],
-        "holiday_settings": {"enabled": hol_settings["enabled"], "pay_from": hol_settings["pay_from"].isoformat()},
+        "holiday_settings": {
+            "enabled": hol_settings["enabled"],
+            "pay_from": hol_settings["pay_from"].isoformat(),
+            "pay_unworked": hol_settings["pay_unworked"],
+        },
         "thirteenth_month_applies": thirteenth_applies,
         "cup_operators": [s["name"] for s in staff_rows if s["id"] in bonus_people],
         # each operator's rates: what applies at the end of this cutoff, and
@@ -10031,7 +10050,7 @@ def api_holidays():
     st = holiday_settings(cur)
     return jsonify({
         "year": year, "holidays": rows, "seeded": seeded,
-        "enabled": st["enabled"], "pay_from": st["pay_from"].isoformat(),
+        "enabled": st["enabled"], "pay_from": st["pay_from"].isoformat(), "pay_unworked": st["pay_unworked"],
     })
 
 
@@ -10117,6 +10136,12 @@ def api_holiday_settings():
             "INSERT INTO payroll_settings (key, value) VALUES ('holiday_pay_enabled', %s) "
             "ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", ("1" if enabled else "0",))
         changes["enabled"] = {"from": before["enabled"], "to": enabled}
+    if "pay_unworked" in data:
+        pay_unworked = bool(data["pay_unworked"])
+        cur.execute(
+            "INSERT INTO payroll_settings (key, value) VALUES ('holiday_pay_unworked', %s) "
+            "ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", ("1" if pay_unworked else "0",))
+        changes["pay_unworked"] = {"from": before["pay_unworked"], "to": pay_unworked}
     if "pay_from" in data:
         try:
             pay_from = date.fromisoformat((data["pay_from"] or "").strip())

@@ -2126,7 +2126,7 @@ function renderHolidays(d) {
             <td class="px-3 py-2 text-gray-500">${h.weekday}</td>
             <td class="px-3 py-2 font-medium ${past ? "" : "text-gray-900"}">${escapeHtml(h.name)}</td>
             <td class="px-3 py-2"><span class="text-[10px] rounded px-1.5 py-px ${h.type === "regular" ? "bg-red-50 text-red-700" : "bg-amber-50 text-amber-700"}">${h.type === "regular" ? "Regular holiday" : "Special non-working"}</span></td>
-            <td class="px-3 py-2 text-[11px] text-gray-500">${stopped ? "not paid (" + (d.enabled ? "before the start date" : "holiday pay is off") + ")" : h.type === "regular" ? "worked 200% · not worked 100%" : "worked 130% · not worked no pay"}</td>
+            <td class="px-3 py-2 text-[11px] text-gray-500">${stopped ? "not paid (" + (d.enabled ? "before the start date" : "holiday pay is off") + ")" : h.type === "regular" ? (d.pay_unworked ? "worked 200% · not worked 100%" : "worked 200% · not worked no pay") : "worked 130% · not worked no pay"}</td>
             <td class="px-3 py-2 text-right">${IS_SUPERUSER ? `<button type="button" class="holiday-del text-gray-300 hover:text-red-600" data-date="${h.date}" data-name="${escapeHtml(h.name)}" aria-label="Remove">&#10005;</button>` : ""}</td></tr>`;
         })
         .join("")
@@ -2136,6 +2136,7 @@ function renderHolidays(d) {
     ? `<div class="bg-white border border-gray-200 rounded-xl px-4 py-3 shadow-sm mb-4">
          <div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
            <label class="flex items-center gap-2 font-medium"><input type="checkbox" id="holidayEnabled" ${d.enabled ? "checked" : ""} /> Pay holiday premiums</label>
+           <label class="flex items-center gap-2" title="Off: a regular holiday you did not work is no work, no pay, like a special day"><input type="checkbox" id="holidayPayUnworked" ${d.pay_unworked ? "checked" : ""} /> Also pay regular holidays not worked</label>
            <label class="flex items-center gap-2">Applies from
              <input type="date" id="holidayFrom" value="${d.pay_from}" class="border border-gray-300 rounded-md px-2 py-1" /></label>
            <button type="button" id="holidaySettingsSave" class="bg-brand-green text-white text-xs font-semibold rounded-md px-3 py-1.5 hover:opacity-90 transition">Save</button>
@@ -2189,8 +2190,8 @@ function renderHolidays(d) {
     <div class="bg-white border border-gray-200 rounded-xl px-4 py-3 shadow-sm mt-4 text-xs text-gray-600">
       <p class="text-[11px] uppercase tracking-wide font-mono text-gray-400 mb-1">How it is worked out</p>
       <ul class="list-disc pl-5 flex flex-col gap-0.5">
-        <li><b>Daily-rate staff</b>, regular holiday: worked, one extra day on top of the day in base pay (200%). Not worked, one day of holiday pay (100%) if they worked in the 7 days before it. A day of Paid Time Off is already paid.</li>
-        <li><b>Daily-rate staff</b>, special non-working day: worked, 30% more on top of the day. Not worked, no pay.</li>
+        <li><b>Daily-rate staff</b>, regular holiday: worked, one extra day on top of the day in base pay (200%). Not worked, ${d.pay_unworked ? "one day of holiday pay (100%) if they worked in the 7 days before it" : "no work, no pay"}. A day of Paid Time Off is already paid.</li>
+        <li><b>Daily-rate staff</b>, special non-working day: worked, 30% more on top of the day. Not worked, no work, no pay.</li>
         <li><b>The salaried manager</b>: the salary already pays every day, so a holiday not worked adds nothing and is never counted as an absence; a holiday worked adds the premium on top.</li>
         <li>Not included: a holiday that is also a rest day (a higher rate), and overtime on a holiday.</li>
       </ul>
@@ -2219,6 +2220,7 @@ function renderHolidays(d) {
   document.getElementById("holidaySettingsSave").addEventListener("click", async () => {
     const out = await post("/api/payroll/holidays/settings", {
       enabled: document.getElementById("holidayEnabled").checked,
+      pay_unworked: document.getElementById("holidayPayUnworked").checked,
       pay_from: document.getElementById("holidayFrom").value,
     }, "holidaySettingsStatus");
     if (out) loadHolidays();
@@ -2273,7 +2275,7 @@ async function checkHolidayCrew() {
         <p class="text-xs mt-0.5"><span class="text-gray-500">Works:</span> <b>${works.map(escapeHtml).join(", ") || "—"}</b></p>
         <p class="text-xs"><span class="text-gray-500">Taken off:</span> ${names(p.remove, (r) => `${escapeHtml(r.name)} (${escapeHtml(r.label)})`)}</p>
         ${p.note ? `<p class="text-xs text-amber-600">${escapeHtml(p.note)}</p>` : ""}
-        <p class="text-[11px] text-gray-400 mt-0.5">${p.type === "regular" ? "Anyone taken off still gets holiday pay if they worked in the week before." : "A special non-working day: anyone taken off is not paid for it."}</p>
+        <p class="text-[11px] text-gray-400 mt-0.5">${p.type === "regular" && document.getElementById("holidayPayUnworked")?.checked ? "Anyone taken off still gets holiday pay if they worked in the week before." : "No work, no pay: anyone taken off is not paid for it."}</p>
       </div>`;
     })
     .join("");
