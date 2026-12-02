@@ -532,6 +532,23 @@ def init_db():
     # 13th month pay included in this cutoff. NULL = not entered yet, so the
     # payroll shows what the year's schedule works out to; a saved figure wins.
     cur.execute("ALTER TABLE payroll_extras ADD COLUMN IF NOT EXISTS thirteenth_month REAL")
+    # Overtime, one row per day it was worked, belonging to a cutoff by its pay
+    # date. When a person has any rows for a cutoff their overtime hours are the
+    # total of them (and the payslip lists the days); otherwise the single
+    # figure saved in payroll_extras.ot_hours is used, as before. work_date can
+    # be blank for hours that were entered before days were recorded.
+    cur.execute(
+        """CREATE TABLE IF NOT EXISTS payroll_overtime (
+            id SERIAL PRIMARY KEY,
+            staff_id INTEGER NOT NULL REFERENCES staff(id),
+            pay_date TEXT NOT NULL,
+            work_date TEXT,
+            hours REAL NOT NULL CHECK (hours > 0),
+            created_by TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )"""
+    )
+    cur.execute("CREATE INDEX IF NOT EXISTS payroll_overtime_pay_date ON payroll_overtime (pay_date)")
     # login accounts. staff_name is NULL for the superuser (not a staff
     # member with a schedule/payroll record - just the app owner). Staff
     # logins are managed from their Employees card (login-eligible tick +
@@ -2541,6 +2558,16 @@ def compute_payroll(db, start, end, pay_date):
     )
     extras_by_staff = {r["staff_id"]: dict(r) for r in cur.fetchall()}
 
+    # overtime by day for this cutoff (see payroll_overtime)
+    cur.execute(
+        "SELECT staff_id, work_date, hours FROM payroll_overtime WHERE pay_date=%s "
+        "ORDER BY work_date NULLS LAST, id",
+        (pay_date.isoformat(),),
+    )
+    ot_entries_by_staff = {}
+    for r in cur.fetchall():
+        ot_entries_by_staff.setdefault(r["staff_id"], []).append({"date": r["work_date"], "hours": float(r["hours"])})
+
     # outstanding advances, plus the per-cutoff installment each person
     # agreed to - used to prefill the deduction on an unsaved cutoff
     balances = cash_advance_balances(cur, [s["id"] for s in staff_rows])
@@ -2618,6 +2645,11 @@ def compute_payroll(db, start, end, pay_date):
             # instalment is the remainder, not an overpayment)
             cash_advance = round(min(installments.get(sid, 0) or outstanding_before, outstanding_before), 2)
             manual_bonus = 0
+        # overtime by day, when it has been entered that way, is the hours
+        ot_entries = ot_entries_by_staff.get(sid, [])
+        if ot_entries:
+            ot_hours = round(sum(e["hours"] for e in ot_entries), 2)
+
         # 13th month: what the year's schedule works out to (nothing for someone
         # switched off), until a figure has been saved for this payroll
         thirteenth_month = 0.0
@@ -2658,6 +2690,7 @@ def compute_payroll(db, start, end, pay_date):
                 "thirteenth_month_default": round(float(thirteenth_default or 0), 2),
                 "gets_13th_month": bool(s.get("gets_13th_month")),
                 "ot_hours": ot_hours,
+                "ot_entries": ot_entries,
                 "ot_pay": round(ot_pay, 2),
                 "undertime_hours": undertime_hours,
                 "undertime_rate": round(undertime_rate, 2),
@@ -10321,6 +10354,8 @@ def api_payroll_save():
         before = before_by_name.get(name, {f: 0 for f in PAYROLL_FIELDS})
         person_changes = {}
         for field in PAYROLL_FIELDS:
+            if field not in row:  # not sent: left as it is
+                continue
             was, now = float(before.get(field) or 0), float(row.get(field) or 0)
             if was != now:
                 person_changes[field] = {"from": was, "to": now}
@@ -10332,11 +10367,14 @@ def api_payroll_save():
         # blank / not sent = nothing entered, so the payroll keeps working it out
         raw_13th = row.get("thirteenth_month")
         thirteenth_value = None if raw_13th in (None, "") else max(0.0, float(raw_13th))
+        # overtime is entered in its own popup, by day; only touch the saved
+        # figure when a caller really sends one
+        ot_set = "ot_hours=excluded.ot_hours, " if "ot_hours" in row else ""
         cur.execute(
-            """INSERT INTO payroll_extras (staff_id, pay_date, ot_hours, undertime_hours, sss, pagibig, philhealth, hmo, error_deduction, cash_advance, manual_bonus, thirteenth_month)
+            f"""INSERT INTO payroll_extras (staff_id, pay_date, ot_hours, undertime_hours, sss, pagibig, philhealth, hmo, error_deduction, cash_advance, manual_bonus, thirteenth_month)
                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                ON CONFLICT(staff_id, pay_date) DO UPDATE SET
-                 ot_hours=excluded.ot_hours, undertime_hours=excluded.undertime_hours,
+                 {ot_set}undertime_hours=excluded.undertime_hours,
                  sss=excluded.sss, pagibig=excluded.pagibig,
                  philhealth=excluded.philhealth, hmo=excluded.hmo, error_deduction=excluded.error_deduction,
                  cash_advance=excluded.cash_advance, manual_bonus=excluded.manual_bonus,
@@ -10367,6 +10405,120 @@ def api_payroll_save():
     )
     db.commit()
     return jsonify({"status": "ok"})
+
+
+@app.route("/api/payroll/overtime", methods=["POST"])
+@superuser_required
+def api_payroll_overtime_save():
+    """Save overtime for a cutoff, a day at a time. `people` is
+    [{name, entries: [{date, hours}]}]; each person sent has their overtime for
+    this pay date replaced by exactly those entries (none = no overtime). A date
+    may be left blank for hours that have no day. Hours entered the old way - one
+    figure for the cutoff - are cleared for anyone saved here, so what is on the
+    screen is the only overtime there is."""
+    data = request.get_json(force=True)
+    try:
+        pay_date = date.fromisoformat((data.get("pay_date") or "").strip())
+        if pay_date.day not in (10, 25):
+            raise ValueError
+    except ValueError:
+        return jsonify({"status": "error", "message": "That isn't a payroll date."}), 400
+    start, end, _ = payroll_period_range(pay_date.year, pay_date.month, pay_date.day)
+
+    roster_now = roster_by_name(False)
+    parsed = []
+    for item in data.get("people") or []:
+        person = roster_now.get(item.get("name"))
+        if person is None:
+            continue
+        entries = []
+        for e in item.get("entries") or []:
+            try:
+                hours = round(float(str(e.get("hours")).strip() or 0), 2)
+            except ValueError:
+                return jsonify({"status": "error", "message": f"{person['name']}: hours need to be a number."}), 400
+            if hours <= 0:
+                continue  # an empty row is just dropped
+            if hours > 24:
+                return jsonify({"status": "error", "message": f"{person['name']}: {hours:g} hours in a day is too many."}), 400
+            work = (e.get("date") or "").strip() or None
+            if work:
+                try:
+                    day = date.fromisoformat(work)
+                except ValueError:
+                    return jsonify({"status": "error", "message": f"{person['name']}: {work} isn't a date."}), 400
+                if not start <= day <= end:
+                    return jsonify({
+                        "status": "error",
+                        "message": f"{person['name']}: {day:%b} {day.day} is outside this cutoff ({start:%b} {start.day} to {end:%b} {end.day}).",
+                    }), 400
+            entries.append((work, hours))
+        entries.sort(key=lambda x: (x[0] or "9999-99-99", x[1]))
+        parsed.append((person, entries))
+
+    db = get_db()
+    cur = db.cursor()
+    who = session.get("display_name") or "Unknown"
+    iso = pay_date.isoformat()
+    changes, out = {}, []
+    for person, entries in parsed:
+        cur.execute("SELECT id FROM staff WHERE name=%s", (person["name"],))
+        staff_id = cur.fetchone()["id"]
+        cur.execute("SELECT COALESCE(SUM(hours), 0) AS h, COUNT(*) AS n FROM payroll_overtime WHERE staff_id=%s AND pay_date=%s", (staff_id, iso))
+        was = cur.fetchone()
+        was_hours = float(was["h"]) if was["n"] else 0.0
+        if not was["n"]:
+            cur.execute("SELECT ot_hours FROM payroll_extras WHERE staff_id=%s AND pay_date=%s", (staff_id, iso))
+            legacy = cur.fetchone()
+            was_hours = float(legacy["ot_hours"] or 0) if legacy else 0.0
+        cur.execute("DELETE FROM payroll_overtime WHERE staff_id=%s AND pay_date=%s", (staff_id, iso))
+        for work, hours in entries:
+            cur.execute(
+                "INSERT INTO payroll_overtime (staff_id, pay_date, work_date, hours, created_by) VALUES (%s,%s,%s,%s,%s)",
+                (staff_id, iso, work, hours, who),
+            )
+        cur.execute("UPDATE payroll_extras SET ot_hours=0 WHERE staff_id=%s AND pay_date=%s", (staff_id, iso))
+        total = round(sum(h for _, h in entries), 2)
+        if round(was_hours, 2) != total or was["n"] != len(entries):
+            changes[person["name"]] = {"overtime hours": {"from": round(was_hours, 2), "to": total}, "days": len(entries)}
+        out.append({"name": person["name"], "ot_hours": total, "entries": [{"date": w, "hours": h} for w, h in entries]})
+    if changes:
+        record_audit(cur, "Saved overtime", f"pay date {iso}", changes)
+    db.commit()
+    return jsonify({"status": "ok", "people": out})
+
+
+def _freeze_cutoff_extras(cur, payroll, pay_date):
+    """Closing a cutoff ("Payroll credited") writes down the figures on screen
+    for everyone who has none saved, so a later change to somebody's standing
+    SSS amount, or to the schedule behind a 13th month figure, cannot move a
+    cutoff that has been paid. Figures already saved are left as they are,
+    except a 13th month that was still being worked out."""
+    iso = pay_date.isoformat()
+    cur.execute("SELECT staff_id FROM payroll_extras WHERE pay_date=%s", (iso,))
+    have = {r["staff_id"] for r in cur.fetchall()}
+    cur.execute("SELECT id, name FROM staff WHERE active")
+    ids = {r["name"]: r["id"] for r in cur.fetchall()}
+    applies = payroll.get("thirteenth_month_applies")
+    for p in payroll["staff"]:
+        sid = ids.get(p["name"])
+        if sid is None:
+            continue
+        thirteenth = p["thirteenth_month"] if applies else None
+        if sid in have:
+            if applies:
+                cur.execute(
+                    "UPDATE payroll_extras SET thirteenth_month=%s WHERE staff_id=%s AND pay_date=%s AND thirteenth_month IS NULL",
+                    (thirteenth, sid, iso),
+                )
+            continue
+        cur.execute(
+            """INSERT INTO payroll_extras (staff_id, pay_date, ot_hours, undertime_hours, sss, pagibig, philhealth, hmo,
+                                           error_deduction, cash_advance, manual_bonus, thirteenth_month)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (sid, iso, p["ot_hours"], p["undertime_hours"], p["sss"], p["pagibig"], p["philhealth"], p["hmo"],
+             p["error_deduction"], p["cash_advance"], p["manual_bonus"], thirteenth),
+        )
 
 
 def _payroll_cutoff_from_request(data):
@@ -10413,10 +10565,6 @@ def api_payroll_credited():
 
     db = get_db()
     cur = db.cursor()
-    cur.execute("SELECT COUNT(*) AS c FROM payroll_extras WHERE pay_date=%s", (pay_date.isoformat(),))
-    if cur.fetchone()["c"] == 0:
-        return jsonify({"status": "error", "message": "Save this cutoff's payroll first - until then the figures are only an estimate."}), 400
-
     payroll = compute_payroll(db, start, end, pay_date)
     total = round(sum(p["net_pay"] for p in payroll["staff"]), 2)
 
@@ -10433,6 +10581,7 @@ def api_payroll_credited():
     if dry_run:
         return jsonify({"status": "ok", "dry_run": True, "total": total, "month_salary": month_salary, "current_salary": current_salary})
 
+    _freeze_cutoff_extras(cur, payroll, pay_date)
     cur.execute(
         """INSERT INTO payroll_credits (pay_date, total, credited_by) VALUES (%s,%s,%s)
            ON CONFLICT (pay_date) DO UPDATE SET total=EXCLUDED.total, credited_at=NOW(), credited_by=EXCLUDED.credited_by""",

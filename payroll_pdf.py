@@ -5,6 +5,7 @@ stays focused on the payroll calculation logic.
 """
 
 import os
+from datetime import date
 from io import BytesIO
 
 from reportlab.lib import colors
@@ -73,6 +74,11 @@ def _money(amount):
     return f"₱{amount:,.2f}"
 
 
+def _short_date(iso):
+    d = date.fromisoformat(iso)
+    return f"{d:%b} {d.day}"
+
+
 def _payslip_rows(person, ot_rate):
     """Returns (rows, deductions_start) - deductions_start is the row
     index where the SSS/Pag-IBIG/PhilHealth/HMO block begins, so the
@@ -96,6 +102,15 @@ def _payslip_rows(person, ot_rate):
     if person.get("thirteenth_month"):
         rows.append(("13th month pay", _money(person["thirteenth_month"])))
     rows.append((f"OT ({person['ot_hours']:g} h &times; {_money(ot_rate)})", _money(person["ot_pay"])))
+    # the days the overtime was worked, small and grey under the total
+    ot_entries = person.get("ot_entries") or []
+    grey = '<font size="7" color="#888888">'
+    for e in ot_entries[:6]:
+        when = _short_date(e["date"]) if e.get("date") else "date not recorded"
+        rows.append((f"{grey}&nbsp;&nbsp;&nbsp;{when} &middot; {e['hours']:g} h</font>", ""))
+    if len(ot_entries) > 6:
+        rest = ot_entries[6:]
+        rows.append((f"{grey}&nbsp;&nbsp;&nbsp;+ {len(rest)} more day{'s' if len(rest) != 1 else ''} &middot; {sum(e['hours'] for e in rest):g} h</font>", ""))
 
     deductions_start = len(rows)
     # undertime prints as its own deduction rather than being netted off

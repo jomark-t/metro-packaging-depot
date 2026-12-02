@@ -289,6 +289,9 @@
   .pm-edit-btn:hover { background: #eef0fc; }
   .pm-edit-btn.is-on { background: #1c33bb; color: #fff; border-color: #1c33bb; }
   .cup-readonly .pm-edit-btn { display: none !important; }
+  /* the payroll table is for reading: figures sit as plain text, edited in the popup */
+  #payrollTable input.pay-ro { -moz-appearance: textfield; appearance: textfield; }
+  #payrollTable input.pay-ro::-webkit-outer-spin-button, #payrollTable input.pay-ro::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
   @media (max-width: 639px) { body { padding-bottom: 5rem; } }
   /* the Quick add "+" needs a little room in the longest navbar (Payroll), so tabs sit a touch closer on mid-width screens */
   @media (min-width: 640px) and (max-width: 1400px) { header #navTabs .tab-btn { padding-left: .6rem; padding-right: .6rem; } }
@@ -2404,6 +2407,45 @@
     </div>
   </div>
 
+  {# One employee's payroll figures, typed here instead of in the table. See the
+     "Edit one employee's payroll" block in script.js. #}
+  <div id="payEditModal" class="fixed inset-0 bg-black/50 z-50 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl w-full max-w-md p-5 max-h-[92vh] overflow-y-auto shadow-xl">
+      <h3 id="payEditTitle" class="font-display font-semibold text-lg leading-tight"></h3>
+      <p id="payEditPeriod" class="text-xs text-gray-500 mb-3"></p>
+      <div id="payEditFacts" class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500 bg-gray-50 border border-gray-100 rounded-lg px-3 py-2 mb-4"></div>
+      <div id="payEditBody" class="flex flex-col gap-4"></div>
+      <div class="flex items-center justify-between gap-3 mt-4 pt-3 border-t border-gray-100">
+        <span class="text-xs uppercase tracking-wide font-mono text-gray-400">Net pay</span>
+        <span id="payEditNet" class="text-2xl font-semibold text-brand-blue"></span>
+      </div>
+      <p id="payEditError" class="text-xs text-red-600 mt-2 hidden"></p>
+      <div class="flex items-center justify-end gap-2 mt-4">
+        <button id="payEditCancel" type="button" class="border border-gray-300 rounded-lg px-4 py-2 text-sm">Cancel</button>
+        <button id="payEditSave" type="button" class="bg-brand-green text-white rounded-lg px-4 py-2 text-sm font-semibold hover:opacity-90 transition disabled:opacity-60">Save</button>
+      </div>
+    </div>
+  </div>
+
+  {# Overtime for the whole cutoff, a day at a time. See the Overtime block in script.js. #}
+  <div id="otModal" class="fixed inset-0 bg-black/50 z-50 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl w-full max-w-xl p-5 max-h-[92vh] flex flex-col shadow-xl">
+      <h3 class="font-display font-semibold text-lg leading-tight">Overtime</h3>
+      <p id="otPeriod" class="text-xs text-gray-500"></p>
+      <p id="otRate" class="text-xs text-gray-500 mb-3"></p>
+      <div id="otBody" class="flex flex-col gap-2.5 overflow-y-auto min-h-0 flex-1"></div>
+      <div class="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-gray-100">
+        <span class="text-xs uppercase tracking-wide font-mono text-gray-400">Total</span>
+        <span id="otTotal" class="text-lg font-semibold text-brand-blue"></span>
+      </div>
+      <p id="otError" class="text-xs text-red-600 mt-2 hidden"></p>
+      <div class="flex items-center justify-end gap-2 mt-3">
+        <button id="otCancel" type="button" class="border border-gray-300 rounded-lg px-4 py-2 text-sm">Cancel</button>
+        <button id="otSave" type="button" class="bg-brand-green text-white rounded-lg px-4 py-2 text-sm font-semibold hover:opacity-90 transition disabled:opacity-60">Save</button>
+      </div>
+    </div>
+  </div>
+
   <div id="payrollView" style="display:none">
     <p id="payrollPeriodLabel" class="text-sm text-gray-600 mb-1"></p>
     <p id="payrollHolidayNote" class="text-xs mb-5 hidden"></p>
@@ -2414,11 +2456,19 @@
           <h2 class="font-display font-semibold text-base">Printed cup counts</h2>
           <p id="cupSettingsSummary" class="text-xs text-gray-500 mt-0.5"></p>
         </div>
-        <button id="cupSettingsBtn" type="button" class="hidden shrink-0 border border-gray-300 bg-white text-sm font-semibold px-3 py-1.5 rounded-lg hover:border-brand-blue hover:text-brand-blue transition">Cup bonus settings</button>
+        <div class="flex items-center gap-2 flex-wrap shrink-0">
+          <span id="cupCountsStatus" class="text-xs text-gray-500"></span>
+          <button id="cupSettingsBtn" type="button" class="hidden items-center gap-1.5 bg-white text-brand-blue border border-gray-200 text-sm font-semibold px-3 py-1.5 rounded-lg hover:bg-gray-50 transition" title="Daily quota and bonus per cup">
+            <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            Settings
+          </button>
+          <button id="saveCupCountsBtn" type="button" class="bg-brand-green text-white font-semibold text-sm rounded-lg px-3 py-1.5 hover:brightness-95 active:brightness-90 transition disabled:opacity-60">Save cup counts</button>
+        </div>
       </div>
       <p id="cupCountsHint" class="text-xs text-gray-500 mb-3"></p>
       <div id="cupCountsContainer" class="overflow-auto"></div>
       <p id="noCupDays" class="text-xs text-gray-400" style="display:none">No machine-operator work days in this cutoff.</p>
+
     </div>
 
     <div class="bg-white border border-gray-200 rounded-xl px-5 py-4 shadow-sm mb-4 inline-flex items-center gap-3">
@@ -2437,15 +2487,16 @@
     </div>
 
     <div class="flex items-center gap-3 mb-10 flex-wrap">
-      <button id="savePayrollBtn" class="bg-brand-green text-white font-semibold text-sm rounded-lg px-4 py-2 hover:brightness-95 active:brightness-90 transition disabled:opacity-60">
-        Save payroll data
-      </button>
       <button id="downloadPayslipsBtn" class="bg-white text-brand-blue font-semibold text-sm rounded-lg px-4 py-2 border border-gray-200 hover:bg-gray-50 transition disabled:opacity-60 flex items-center gap-1.5">
         <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         Download Payslips PDF
       </button>
       <button id="payrollCreditedBtn" class="bg-brand-green text-white font-semibold text-sm rounded-lg px-4 py-2 hover:brightness-95 active:brightness-90 transition disabled:opacity-60" title="Adds this cutoff's total to Salary in Monthly OpEx">
         Payroll Credited
+      </button>
+      <button id="payrollOtBtn" class="bg-white text-brand-blue font-semibold text-sm rounded-lg px-4 py-2 border border-gray-200 hover:bg-gray-50 transition disabled:opacity-60 flex items-center gap-1.5" title="Enter overtime by day for everyone this cutoff">
+        <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+        Overtime
       </button>
       <span id="payrollSaveStatus" class="text-xs text-gray-500"></span>
     </div>

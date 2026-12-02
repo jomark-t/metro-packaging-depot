@@ -1156,6 +1156,9 @@ async function loadMyPay() {
   if (p.manual_bonus) lines.push(["Bonus", formatMoney(p.manual_bonus), false]);
   if (p.thirteenth_month) lines.push(["13th month pay", formatMoney(p.thirteenth_month), false]);
   if (p.ot_hours) lines.push([`Overtime (${p.ot_hours} h × ${formatMoney(data.ot_rate)})`, formatMoney(p.ot_pay), false]);
+  (p.ot_entries || []).forEach((e) =>
+    lines.push([`   ${e.date ? formatDateLabel(e.date) : "date not recorded"} · ${e.hours} h`, "", true])
+  );
 
   // undertime keeps its own line rather than being netted off the overtime
   // above - Art. 88 forbids offsetting one against the other
@@ -1720,12 +1723,12 @@ const payrollHeadRow = document.getElementById("payrollHeadRow");
 const payrollBody = document.getElementById("payrollBody");
 const payrollFoot = document.getElementById("payrollFoot");
 const payrollTotalNet = document.getElementById("payrollTotalNet");
-const savePayrollBtn = document.getElementById("savePayrollBtn");
 const downloadPayslipsBtn = document.getElementById("downloadPayslipsBtn");
 const payrollSaveStatus = document.getElementById("payrollSaveStatus");
 const payrollCreditedBtn = document.getElementById("payrollCreditedBtn");
 
 let currentPayday = 10;
+let payrollPayDate = null; // the pay date of the cutoff on screen
 let currentOtRate = 50;
 
 function defaultPayrollPeriod() {
@@ -1793,6 +1796,9 @@ async function loadPayroll() {
   const res = await fetch(`/api/payroll?year=${year}&month=${month}&payday=${currentPayday}`);
   const data = await res.json();
   currentOtRate = data.ot_rate || 50;
+  payrollPayDate = data.pay_date;
+  payrollStaffData = data.staff;
+  payrollPeriod = { start: data.period_start, end: data.period_end };
 
   const startLabel = new Date(data.period_start + "T00:00:00").toLocaleDateString(undefined, { month: "short", day: "2-digit", year: "numeric" });
   const endLabel = new Date(data.period_end + "T00:00:00").toLocaleDateString(undefined, { month: "short", day: "2-digit", year: "numeric" });
@@ -1925,6 +1931,7 @@ function renderCupSettingsSummary(data) {
     .join(" · ");
   el.innerHTML = `Quota <b>${quota}</b> cups a day` + (rates ? ` · Printer / Checker per cup: ${rates}` : "");
   btn.classList.toggle("hidden", !IS_SUPERUSER);
+  btn.classList.toggle("inline-flex", IS_SUPERUSER);
 }
 
 function renderCupSettingsModal() {
@@ -2691,7 +2698,19 @@ if (document.getElementById("cupShiftModal")) {
   });
 }
 
+// repaint the read-only figures in a row from the values behind them
+function refreshPayCells(row) {
+  row.querySelectorAll("input[data-kind]").forEach((input) => {
+    const span = input.nextElementSibling;
+    if (!span) return;
+    const n = parseFloat(input.value) || 0;
+    span.textContent = n ? (input.dataset.kind === "hours" ? String(+n.toFixed(2)) : formatMoney(n)) : "—";
+    span.className = "pay-val" + (n ? "" : " text-gray-300");
+  });
+}
+
 function computeRowTotals(row) {
+  refreshPayCells(row);
   const otHours = parseFloat(row.querySelector(".ot-hours-input").value) || 0;
   const manualBonus = parseFloat(row.querySelector(".manual-bonus-input").value) || 0;
   const thirteenth = parseFloat(row.querySelector(".thirteenth-input")?.value) || 0;
@@ -2941,8 +2960,13 @@ function renderPayrollTable(staffList, has13th = false) {
     nameTd.innerHTML =
       `<div class="flex items-center justify-between gap-3">` +
       `<span class="font-medium">${p.full_name}</span>` +
+      `<span class="flex items-center gap-1 shrink-0">` +
+      (IS_SUPERUSER
+        ? `<button type="button" class="edit-pay-btn shrink-0 text-gray-400 hover:text-brand-blue border border-gray-200 hover:border-brand-blue rounded px-1 py-0.5 transition" data-name="${escapeHtml(p.name)}" title="Edit payroll" aria-label="Edit payroll for ${escapeHtml(p.full_name)}">` +
+          `<svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5 inline-block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button>`
+        : "") +
       `<button type="button" class="bank-btn shrink-0 text-gray-400 hover:text-brand-blue border border-gray-200 hover:border-brand-blue rounded px-1 py-0.5 transition" data-name="${escapeHtml(p.name)}" title="Bank details" aria-label="Bank details for ${escapeHtml(p.full_name)}">` +
-      `<svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5 inline-block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 21V10"/><path d="M19 21V10"/><path d="M9 21V10"/><path d="M15 21V10"/><path d="M12 3 3 8h18z"/></svg></button></div>`;
+      `<svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5 inline-block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 21V10"/><path d="M19 21V10"/><path d="M9 21V10"/><path d="M15 21V10"/><path d="M12 3 3 8h18z"/></svg></button></span></div>`;
     tr.appendChild(nameTd);
 
     // Net Pay lives right after the name - the one figure worth seeing
@@ -2993,8 +3017,7 @@ function renderPayrollTable(staffList, has13th = false) {
     // out to, editable - set it to 0 for someone who doesn't get it
     if (has13th) {
       const td13 = inputCell("thirteenth-input", p.thirteenth_month);
-      const in13 = td13.querySelector("input");
-      in13.title = p.gets_13th_month
+      td13.title = p.gets_13th_month
         ? `Worked out from this year's schedule: ${formatMoney(p.thirteenth_month_default)}`
         : "Not included by default - type an amount to pay it";
       if (!p.gets_13th_month && !Number(p.thirteenth_month)) {
@@ -3007,20 +3030,20 @@ function renderPayrollTable(staffList, has13th = false) {
     }
 
     function inputCell(cls, value) {
+      // the table is for reading: the figure is shown as text (pesos for
+      // money) and kept in a hidden input the popups write to. The pencil
+      // beside the name is where a row is edited.
       const td = document.createElement("td");
-      td.className = "px-3 py-2.5 align-top";
+      td.className = "px-3 py-2.5 align-top whitespace-nowrap";
       const input = document.createElement("input");
-      input.type = "number";
-      input.min = "0";
-      input.step = "0.01";
+      input.type = "hidden";
       input.value = value;
-      input.disabled = !IS_SUPERUSER;
-      input.className = `${cls} w-24 text-sm border border-gray-300 rounded-md px-2 py-1 focus:outline-none focus:ring-2 focus:ring-brand-blue disabled:bg-gray-50 disabled:text-gray-500`;
-      input.addEventListener("input", () => {
-        computeRowTotals(tr);
-        computeGrandTotals();
-      });
+      input.className = cls;
+      input.dataset.kind = /hours/.test(cls) ? "hours" : "money";
+      const shown = document.createElement("span");
+      shown.className = "pay-val";
       td.appendChild(input);
+      td.appendChild(shown);
       return td;
     }
 
@@ -3075,12 +3098,17 @@ function renderPayrollTable(staffList, has13th = false) {
   computeGrandTotals();
 }
 
-async function savePayrollData() {
+// ---------------------------------------------------------------------------
+// Printed cup counts have their own Save: the table below is saved person by
+// person (the pencil) and the cutoff is closed with Payroll Credited, so the
+// counts - and any day given its own shifts - are the one thing left to save here.
+// ---------------------------------------------------------------------------
+async function saveCupCounts() {
   if (!IS_SUPERUSER) return;
-  savePayrollBtn.disabled = true;
-  const original = savePayrollBtn.textContent;
-  savePayrollBtn.textContent = "Saving…";
-  payrollSaveStatus.textContent = "";
+  const btn = document.getElementById("saveCupCountsBtn");
+  const status = document.getElementById("cupCountsStatus");
+  btn.disabled = true;
+  status.textContent = "";
   try {
     const cupCounts = Array.from(cupCountsContainer.querySelectorAll(".cup-input")).map((input) => ({
       date: input.dataset.date,
@@ -3092,42 +3120,343 @@ async function savePayrollData() {
       date,
       shifts: shifts.map((sh) => ({ quantity: Number(sh.quantity) || 0, printers: sh.printers, checkers: sh.checkers })),
     }));
-
-    const staff = Array.from(payrollBody.querySelectorAll("tr")).map((tr) => ({
-      name: tr.dataset.name,
-      ot_hours: tr.querySelector(".ot-hours-input").value,
-      undertime_hours: tr.querySelector(".undertime-hours-input").value,
-      sss: tr.querySelector(".sss-input").value,
-      pagibig: tr.querySelector(".pagibig-input").value,
-      philhealth: tr.querySelector(".philhealth-input").value,
-      hmo: tr.querySelector(".hmo-input").value,
-      error_deduction: tr.querySelector(".error-deduction-input").value,
-      cash_advance: tr.querySelector(".cash-advance-input").value,
-      manual_bonus: tr.querySelector(".manual-bonus-input").value,
-      thirteenth_month: tr.querySelector(".thirteenth-input")?.value ?? "",
-    }));
-
-    const year = payrollYearSelect.value;
-    const month = payrollMonthSelect.value;
-    const { pay_date } = await (await fetch(`/api/payroll?year=${year}&month=${month}&payday=${currentPayday}`)).json();
-
     const res = await fetch("/api/payroll/save", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pay_date, cup_counts: cupCounts, cup_shifts: cupShifts, staff }),
+      body: JSON.stringify({ pay_date: payrollPayDate, cup_counts: cupCounts, cup_shifts: cupShifts, staff: [] }),
     });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message || "Save failed");
-
     cupShiftDraft.clear();
-    await loadPayroll();
-    payrollSaveStatus.textContent = "Saved.";
-    setTimeout(() => (payrollSaveStatus.textContent = ""), 3000);
+    await loadPayroll(); // the cup bonus is worked out from these
+    status.textContent = "Saved.";
+    setTimeout(() => (status.textContent = ""), 3000);
   } catch (err) {
-    payrollSaveStatus.textContent = err.message && err.message !== "Save failed" ? err.message : "Could not save. Please try again.";
+    status.textContent = err.message && err.message !== "Save failed" ? err.message : "Could not save. Please try again.";
   } finally {
-    savePayrollBtn.disabled = !IS_SUPERUSER;
-    savePayrollBtn.textContent = original;
+    btn.disabled = !IS_SUPERUSER;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Overtime - one popup for the whole cutoff: every employee, a day and its
+// hours at a time. Saved together; the payslip lists each day.
+// ---------------------------------------------------------------------------
+let payrollStaffData = [];
+let payrollPeriod = { start: "", end: "" };
+let otDraft = {}; // name -> [{date, hours}]
+let otOriginal = "";
+
+const otNormalise = (draft) =>
+  JSON.stringify(
+    Object.fromEntries(
+      Object.entries(draft).map(([n, rows]) => [
+        n,
+        rows.map((r) => ({ date: r.date || "", hours: Number(r.hours) || 0 })).filter((r) => r.hours > 0),
+      ])
+    )
+  );
+
+function otSyncDraft() {
+  document.querySelectorAll("#otBody [data-person]").forEach((box) => {
+    otDraft[box.dataset.person] = [...box.querySelectorAll("[data-row]")].map((r) => ({
+      date: r.querySelector(".ot-date").value,
+      hours: r.querySelector(".ot-hours").value,
+    }));
+  });
+}
+
+function otUpdateTotals() {
+  let hours = 0;
+  document.querySelectorAll("#otBody [data-person]").forEach((box) => {
+    const h = (otDraft[box.dataset.person] || []).reduce((n, r) => n + (Number(r.hours) || 0), 0);
+    hours += h;
+    box.querySelector("[data-subtotal]").textContent = h ? `${+h.toFixed(2)} h · ${formatMoney(h * currentOtRate)}` : "no overtime";
+  });
+  document.getElementById("otTotal").textContent = `${+hours.toFixed(2)} h · ${formatMoney(hours * currentOtRate)}`;
+}
+
+function renderOtModal() {
+  const body = document.getElementById("otBody");
+  body.innerHTML = payrollStaffData
+    .map((p) => {
+      const rows = (otDraft[p.name] || [])
+        .map(
+          (r, i) => `<div class="flex items-center gap-2 mt-2" data-row="${i}">
+            <input type="date" class="ot-date border border-gray-300 rounded-md px-2 py-1.5 text-sm" min="${payrollPeriod.start}" max="${payrollPeriod.end}" value="${escapeHtml(r.date || "")}" />
+            <input type="number" min="0" max="24" step="0.25" class="ot-hours w-20 border border-gray-300 rounded-md px-2 py-1.5 text-sm text-right" value="${escapeHtml(String(r.hours ?? ""))}" placeholder="hrs" />
+            <span class="text-sm text-gray-400">h</span>
+            ${!r.date && Number(r.hours) ? `<span class="text-[11px] text-amber-600">no date yet</span>` : ""}
+            <button type="button" class="ot-remove ml-auto text-gray-300 hover:text-red-600" aria-label="Remove this day" title="Remove this day">&#10005;</button>
+          </div>`
+        )
+        .join("");
+      return `<div class="border border-gray-200 rounded-xl px-3 py-2.5" data-person="${escapeHtml(p.name)}">
+        <div class="flex items-baseline justify-between gap-3">
+          <span class="font-semibold text-sm">${escapeHtml(p.full_name || p.name)}</span>
+          <span class="text-xs text-gray-500" data-subtotal></span>
+        </div>
+        ${rows}
+        <button type="button" class="ot-add text-sm text-brand-blue hover:underline mt-2">+ Add a day</button>
+      </div>`;
+    })
+    .join("");
+  otUpdateTotals();
+}
+
+function openOtModal() {
+  if (!IS_SUPERUSER) return;
+  otDraft = {};
+  payrollStaffData.forEach((p) => {
+    let rows = (p.ot_entries || []).map((e) => ({ date: e.date || "", hours: e.hours }));
+    // hours entered before days were recorded show as one row with no date
+    if (!rows.length && Number(p.ot_hours) > 0) rows = [{ date: "", hours: p.ot_hours }];
+    otDraft[p.name] = rows;
+  });
+  otOriginal = otNormalise(otDraft);
+  document.getElementById("otPeriod").textContent = payrollPeriodLabel.textContent;
+  document.getElementById("otRate").textContent = `Paid at ${formatMoney(currentOtRate)} an hour.`;
+  document.getElementById("otError").classList.add("hidden");
+  renderOtModal();
+  const modal = document.getElementById("otModal");
+  modal.classList.remove("hidden");
+  modal.classList.add("flex");
+}
+
+function closeOtModal() {
+  const modal = document.getElementById("otModal");
+  modal.classList.add("hidden");
+  modal.classList.remove("flex");
+}
+
+async function saveOtModal() {
+  const err = document.getElementById("otError");
+  const fail = (msg) => {
+    err.textContent = msg;
+    err.classList.remove("hidden");
+  };
+  err.classList.add("hidden");
+  otSyncDraft();
+  const before = JSON.parse(otOriginal);
+  const now = JSON.parse(otNormalise(otDraft));
+  const people = Object.keys(now)
+    .filter((n) => JSON.stringify(now[n]) !== JSON.stringify(before[n]))
+    .map((n) => ({ name: n, entries: now[n].map((r) => ({ date: r.date, hours: r.hours })) }));
+  if (!people.length) return fail("Nothing has changed.");
+
+  const btn = document.getElementById("otSave");
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/payroll/overtime", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pay_date: payrollPayDate, people }),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) return fail(out.message || "Could not save the overtime.");
+    // update the table in place - nothing else on the page is reloaded
+    out.people.forEach((saved) => {
+      const p = payrollStaffData.find((x) => x.name === saved.name);
+      if (p) {
+        p.ot_hours = saved.ot_hours;
+        p.ot_entries = saved.entries;
+      }
+      const tr = [...payrollBody.querySelectorAll("tr")].find((r) => r.dataset.name === saved.name);
+      if (tr) {
+        tr.querySelector(".ot-hours-input").value = saved.ot_hours;
+        computeRowTotals(tr);
+      }
+    });
+    computeGrandTotals();
+    closeOtModal();
+    payrollSaveStatus.textContent = "Overtime saved.";
+    setTimeout(() => (payrollSaveStatus.textContent = ""), 3000);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+if (document.getElementById("otModal")) {
+  const modal = document.getElementById("otModal");
+  document.getElementById("payrollOtBtn").addEventListener("click", openOtModal);
+  document.getElementById("otCancel").addEventListener("click", closeOtModal);
+  document.getElementById("otSave").addEventListener("click", saveOtModal);
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closeOtModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !modal.classList.contains("hidden")) closeOtModal();
+  });
+  const body = document.getElementById("otBody");
+  body.addEventListener("input", () => {
+    otSyncDraft();
+    otUpdateTotals();
+  });
+  body.addEventListener("click", (e) => {
+    const add = e.target.closest(".ot-add");
+    const rm = e.target.closest(".ot-remove");
+    if (!add && !rm) return;
+    otSyncDraft();
+    const name = e.target.closest("[data-person]").dataset.person;
+    if (add) otDraft[name].push({ date: "", hours: "" });
+    else otDraft[name].splice(Number(rm.closest("[data-row]").dataset.row), 1);
+    renderOtModal();
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Edit one employee's payroll - the table itself is read-only (easier to read),
+// and this popup is where a row's figures are typed. It edits the row live, so
+// the net pay shown is the real one; Cancel puts the row back, Save writes this
+// employee's figures straight away (the rest of the table is left alone).
+// ---------------------------------------------------------------------------
+let payEditRow = null;
+let payEditOriginal = null;
+
+const PAY_EDIT_FIELDS = [
+  // [row input class, label, unit, group]
+  ["manual-bonus-input", "Bonus", "₱", "Pay"],
+  ["thirteenth-input", "13th month pay", "₱", "Pay"],
+  ["undertime-hours-input", "Undertime", "hrs", "Time"],
+  ["sss-input", "SSS", "₱", "Deductions"],
+  ["pagibig-input", "Pag-IBIG", "₱", "Deductions"],
+  ["philhealth-input", "PhilHealth", "₱", "Deductions"],
+  ["hmo-input", "HMO", "₱", "Deductions"],
+  ["error-deduction-input", "Printing errors", "₱", "Deductions"],
+  ["cash-advance-input", "Cash advance", "₱", "Deductions"],
+];
+
+// the figures a row sends to the server
+function payrollRowPayload(tr) {
+  return {
+    name: tr.dataset.name,
+    undertime_hours: tr.querySelector(".undertime-hours-input").value,
+    sss: tr.querySelector(".sss-input").value,
+    pagibig: tr.querySelector(".pagibig-input").value,
+    philhealth: tr.querySelector(".philhealth-input").value,
+    hmo: tr.querySelector(".hmo-input").value,
+    error_deduction: tr.querySelector(".error-deduction-input").value,
+    cash_advance: tr.querySelector(".cash-advance-input").value,
+    manual_bonus: tr.querySelector(".manual-bonus-input").value,
+    thirteenth_month: tr.querySelector(".thirteenth-input")?.value ?? "",
+  };
+}
+
+function payEditRefresh() {
+  // push what is typed into the row, so its totals (and the table's) are live
+  document.querySelectorAll("#payEditBody [data-row-input]").forEach((el) => {
+    payEditRow.querySelector("." + el.dataset.rowInput).value = el.value;
+  });
+  computeRowTotals(payEditRow);
+  computeGrandTotals();
+  document.getElementById("payEditNet").textContent = payEditRow.querySelector(".net-pay-cell").textContent;
+  const hint = document.getElementById("payEditAdvance");
+  if (hint) hint.textContent = payEditRow.querySelector(".advance-balance")?.textContent || "";
+}
+
+function openPayEdit(name) {
+  if (!IS_SUPERUSER) return;
+  const tr = [...payrollBody.querySelectorAll("tr")].find((r) => r.dataset.name === name);
+  if (!tr) return;
+  payEditRow = tr;
+  payEditOriginal = Object.fromEntries(PAY_EDIT_FIELDS.map(([cls]) => [cls, tr.querySelector("." + cls)?.value ?? null]));
+
+  document.getElementById("payEditTitle").textContent = tr.querySelector("td .font-medium").textContent;
+  document.getElementById("payEditPeriod").textContent = payrollPeriodLabel.textContent;
+  const money = (n) => formatMoney(parseFloat(n) || 0);
+  document.getElementById("payEditFacts").innerHTML =
+    `<span>Days <b>${escapeHtml(tr.dataset.days)}</b></span>` +
+    `<span>Base pay <b>${money(tr.dataset.basePay)}</b></span>` +
+    (parseFloat(tr.dataset.holidayPay) ? `<span>Holiday pay <b>${money(tr.dataset.holidayPay)}</b></span>` : "") +
+    (parseFloat(tr.dataset.bonus) ? `<span>Cup bonus <b>${money(tr.dataset.bonus)}</b></span>` : "") +
+    (parseFloat(tr.dataset.absenceDeduction) ? `<span>Absence ded. <b>${money(tr.dataset.absenceDeduction)}</b></span>` : "");
+
+  const groups = {};
+  PAY_EDIT_FIELDS.forEach(([cls, label, unit, group]) => {
+    const src = tr.querySelector("." + cls);
+    if (!src) return; // e.g. no 13th month column on this payroll
+    (groups[group] ||= []).push(
+      `<label class="flex items-center justify-between gap-3 text-sm">
+         <span>${label}</span>
+         <span class="inline-flex items-center gap-1 text-gray-400">${unit === "₱" ? "₱" : ""}<input type="number" min="0" step="0.01" data-row-input="${cls}" value="${escapeHtml(src.value)}"
+           class="w-28 border border-gray-300 rounded-md px-2 py-1.5 text-right text-gray-900 focus:outline-none focus:ring-2 focus:ring-brand-blue" />${unit === "hrs" ? "hrs" : ""}</span>
+       </label>` + (cls === "cash-advance-input" ? `<p id="payEditAdvance" class="text-[11px] text-gray-400 -mt-1 text-right"></p>` : "")
+    );
+  });
+  document.getElementById("payEditBody").innerHTML = Object.entries(groups)
+    .map(([g, items]) => `<div><p class="text-[11px] text-gray-400 uppercase tracking-wide font-mono mb-2">${g}</p><div class="flex flex-col gap-2.5">${items.join("")}</div></div>`)
+    .join("");
+  document.getElementById("payEditError").classList.add("hidden");
+  payEditRefresh();
+  const modal = document.getElementById("payEditModal");
+  modal.classList.remove("hidden");
+  modal.classList.add("flex");
+  const first = modal.querySelector("[data-row-input]");
+  if (first) first.focus();
+}
+
+function closePayEdit(restore) {
+  if (restore && payEditRow && payEditOriginal) {
+    Object.entries(payEditOriginal).forEach(([cls, v]) => {
+      const el = payEditRow.querySelector("." + cls);
+      if (el && v !== null) el.value = v;
+    });
+    computeRowTotals(payEditRow);
+    computeGrandTotals();
+  }
+  payEditRow = null;
+  payEditOriginal = null;
+  const modal = document.getElementById("payEditModal");
+  modal.classList.add("hidden");
+  modal.classList.remove("flex");
+}
+
+async function savePayEdit() {
+  if (!payEditRow) return;
+  const err = document.getElementById("payEditError");
+  err.classList.add("hidden");
+  const btn = document.getElementById("payEditSave");
+  btn.disabled = true;
+  try {
+    const row = payEditRow;
+    const res = await fetch("/api/payroll/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pay_date: payrollPayDate, cup_counts: [], cup_shifts: [], staff: [payrollRowPayload(row)] }),
+    });
+    if (!res.ok) {
+      err.textContent = (await res.json().catch(() => ({}))).message || "Could not save. Please try again.";
+      err.classList.remove("hidden");
+      return;
+    }
+    const name = row.dataset.name;
+    closePayEdit(false); // keep what was typed - it is saved now
+    payrollSaveStatus.textContent = `Saved ${name}.`;
+    setTimeout(() => (payrollSaveStatus.textContent = ""), 3000);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+if (document.getElementById("payEditModal")) {
+  const modal = document.getElementById("payEditModal");
+  modal.addEventListener("input", (e) => {
+    if (e.target.matches("[data-row-input]")) payEditRefresh();
+  });
+  modal.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.matches("[data-row-input]")) savePayEdit();
+  });
+  document.getElementById("payEditCancel").addEventListener("click", () => closePayEdit(true));
+  document.getElementById("payEditSave").addEventListener("click", savePayEdit);
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closePayEdit(true);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !modal.classList.contains("hidden")) closePayEdit(true);
+  });
+  payrollBody.addEventListener("click", (e) => {
+    const btn = e.target.closest(".edit-pay-btn");
+    if (btn) openPayEdit(btn.dataset.name);
+  });
 }
 
 async function downloadPayslips() {
@@ -3169,14 +3498,14 @@ payday25Btn.addEventListener("click", () => {
 });
 payrollMonthSelect.addEventListener("change", loadPayroll);
 payrollYearSelect.addEventListener("change", loadPayroll);
-savePayrollBtn.addEventListener("click", savePayrollData);
+document.getElementById("saveCupCountsBtn").addEventListener("click", saveCupCounts);
 downloadPayslipsBtn.addEventListener("click", downloadPayslips);
 
 if (!IS_SUPERUSER) {
   payrollCreditedBtn.disabled = true;
   payrollCreditedBtn.title = "Superuser only";
-  savePayrollBtn.disabled = true;
-  savePayrollBtn.title = "Superuser only";
+  document.getElementById("saveCupCountsBtn").classList.add("hidden");
+  document.getElementById("payrollOtBtn").classList.add("hidden");
   downloadPayslipsBtn.disabled = true;
   downloadPayslipsBtn.title = "Superuser only";
 }
