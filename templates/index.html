@@ -1835,7 +1835,7 @@
   </div>
 
   <div id="purchaseOrdersView" style="display:none">
-    <div class="flex flex-wrap items-end justify-between gap-3 mb-4">
+    <div class="flex flex-wrap items-start justify-between gap-3 mb-4">
       <div>
         <h2 class="font-display font-semibold text-xl leading-tight">Purchase Order <span class="ops-viewonly hidden align-middle text-[10px] uppercase tracking-wide font-mono text-gray-400 border border-gray-300 rounded px-1.5 py-0.5 ml-1">View only</span></h2>
         <p class="text-sm text-gray-500">What we've ordered from suppliers, and what's been paid.</p>
@@ -1845,7 +1845,11 @@
         <button id="poAddBtn" class="ops-edit-only bg-brand-green text-white text-sm font-semibold px-3 py-2 rounded-lg hover:opacity-90 transition whitespace-nowrap">+ New PO</button>
       </div>
     </div>
-    <div id="poKpis" class="grid grid-cols-3 gap-2 mb-4 max-w-xl"></div>
+    {# the three totals on the left; this month's purchases, with the whole year one click away, on the right - see renderPoMonthly in script.js #}
+    <div class="flex flex-wrap items-stretch justify-between gap-2 mb-4">
+      <div id="poKpis" class="grid grid-cols-3 gap-2 w-full max-w-xl"></div>
+      <div id="poMonthly" class="flex items-center justify-between gap-4 bg-white border border-gray-200 rounded-lg px-3 py-2 min-w-[17rem] sm:ml-auto"></div>
+    </div>
     <div class="flex flex-wrap items-center gap-2 mb-3">
       <input id="poSearch" type="search" placeholder="Search transaction, supplier or description…" class="border border-gray-300 rounded-lg px-3 py-1.5 text-sm w-full sm:w-72" />
       <select id="poFilterSupplier" class="border border-gray-300 rounded-lg px-2 py-1.5 text-sm"></select>
@@ -1861,7 +1865,7 @@
     </div>
     <div class="flex flex-col gap-5">
       <div id="poBody" class="overflow-x-auto border border-gray-200 rounded-xl bg-white shadow-sm w-full"></div>
-      <div id="poMonthly" class="border border-gray-200 rounded-xl bg-white shadow-sm w-full max-w-sm"></div>
+      <div id="poPager" class="flex flex-wrap items-center justify-between gap-2 -mt-3"></div>
     </div>
   </div>
 
@@ -2049,6 +2053,16 @@
       <div class="flex justify-end gap-2 mt-3">
         <button id="supplierPayCancel" type="button" class="border border-gray-300 rounded-lg px-4 py-2 text-sm">Cancel</button>
         <button id="supplierPaySave" type="button" class="bg-brand-green text-white rounded-lg px-4 py-2 text-sm font-semibold hover:opacity-90 transition">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="poMonthlyModal" class="fixed inset-0 bg-black/50 z-50 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl w-full max-w-xs p-5 max-h-[90vh] flex flex-col shadow-xl">
+      <h3 id="poMonthlyTitle" class="font-display font-semibold text-lg leading-tight mb-3">Monthly transaction</h3>
+      <div id="poMonthlyList" class="overflow-y-auto min-h-0 border border-gray-200 rounded-lg"></div>
+      <div class="flex justify-end mt-3">
+        <button id="poMonthlyClose" type="button" class="border border-gray-300 rounded-lg px-4 py-2 text-sm">Close</button>
       </div>
     </div>
   </div>

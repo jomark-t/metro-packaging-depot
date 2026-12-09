@@ -10187,6 +10187,10 @@ const poOpen = new Set();
 let poPayTarget = null; // po id a payment is being logged against
 // newest orders first until told otherwise; the filters narrow the year's list
 const poFilters = { q: "", supplier: "", status: "", month: "", dir: "desc" };
+// the table shows a page at a time; Next / Prev / the numbers move through the
+// filtered list, and anything that changes the list goes back to page one
+const PO_PAGE_SIZE = 20;
+let poPage = 1;
 
 function poVisible() {
   const q = poFilters.q.trim().toLowerCase();
@@ -10252,13 +10256,20 @@ function renderPurchaseOrders() {
   const filtered = visible.length !== opsPO.pos.length;
   document.getElementById("poCount").textContent = filtered ? `Showing ${visible.length} of ${opsPO.pos.length}` : `${opsPO.pos.length} order${opsPO.pos.length === 1 ? "" : "s"}`;
 
+  // one page of the filtered list (an edit that moves or removes rows can leave
+  // the page being looked at past the end, so it is pulled back)
+  const poPages = Math.max(1, Math.ceil(visible.length / PO_PAGE_SIZE));
+  poPage = Math.min(Math.max(1, poPage), poPages);
+  const pageRows = visible.slice((poPage - 1) * PO_PAGE_SIZE, poPage * PO_PAGE_SIZE);
+  renderPoPager(visible.length, poPages);
+
   const body = document.getElementById("poBody");
   if (!visible.length) {
     body.innerHTML = `<p class="text-sm text-gray-400 p-8 text-center">${
       opsPO.pos.length ? "No purchase orders match these filters." : `No purchase orders in ${opsPO.year}.`
     }</p>`;
   } else {
-    const rows = visible
+    const rows = pageRows
       .map((p) => {
         const open = poOpen.has(p.id);
         const pays = open
@@ -10298,10 +10309,69 @@ function renderPurchaseOrders() {
       <tbody class="divide-y divide-gray-100">${rows}</tbody></table>`;
   }
 
-  const monthly = Object.keys(opsPO.monthly).map(Number).sort((a, b) => a - b);
-  document.getElementById("poMonthly").innerHTML = `
-    <p class="${opsHead} px-3 py-2 border-b border-gray-200 bg-gray-50 rounded-t-xl">Monthly transaction</p>
-    ${monthly.length ? monthly.map((m) => `<div class="flex justify-between px-3 py-1.5 text-sm border-b border-gray-100 last:border-0"><span>${OPS_MONTHS[m - 1]}</span><span>${printMoney(opsPO.monthly[m])}</span></div>`).join("") : `<p class="text-xs text-gray-400 italic px-3 py-3">Nothing yet.</p>`}`;
+  renderPoMonthly();
+}
+
+// What was ordered in a month. This month's figure sits under the year and
+// New PO buttons; "View year" opens every month in a popup. Looking at a year
+// that is not this one has no "this month", so the card shows that year's total.
+function renderPoMonthly() {
+  const host = document.getElementById("poMonthly");
+  if (!host) return;
+  const months = Object.keys(opsPO.monthly).map(Number).sort((a, b) => a - b);
+  const yearTotal = months.reduce((n, m) => n + Number(opsPO.monthly[m] || 0), 0);
+  const now = new Date();
+  const thisYear = Number(opsPO.year) === now.getFullYear();
+  const label = thisYear ? `${OPS_MONTHS[now.getMonth()]} ${opsPO.year}` : `${opsPO.year} total`;
+  const amount = thisYear ? Number(opsPO.monthly[now.getMonth() + 1] || 0) : yearTotal;
+  host.innerHTML = `<div class="min-w-0">
+      <p class="${opsHead}">Monthly transaction &middot; ${escapeHtml(label)}</p>
+      <p class="font-semibold text-lg">${printMoney(amount)}</p>
+    </div>
+    <button type="button" id="poMonthlyBtn" class="text-xs font-semibold text-brand-blue border border-gray-200 rounded-lg px-2.5 py-1.5 hover:bg-gray-50 transition whitespace-nowrap">View year</button>`;
+  document.getElementById("poMonthlyBtn").addEventListener("click", () => {
+    document.getElementById("poMonthlyTitle").textContent = `Monthly transaction · ${opsPO.year}`;
+    const currentMonth = thisYear ? now.getMonth() + 1 : 0;
+    document.getElementById("poMonthlyList").innerHTML = months.length
+      ? months
+          .map(
+            (m) => `<div class="flex justify-between gap-3 px-3 py-1.5 text-sm border-b border-gray-100 ${m === currentMonth ? "bg-blue-50 font-medium" : ""}"><span>${OPS_MONTHS[m - 1]}</span><span>${printMoney(opsPO.monthly[m])}</span></div>`
+          )
+          .join("") +
+        `<div class="flex justify-between gap-3 px-3 py-2 text-sm font-semibold bg-gray-50 rounded-b-lg"><span>Total</span><span>${printMoney(yearTotal)}</span></div>`
+      : `<p class="text-xs text-gray-400 italic px-3 py-3">Nothing yet.</p>`;
+    opsOpenModal("poMonthlyModal");
+  });
+}
+
+function renderPoPager(total, pages) {
+  const el = document.getElementById("poPager");
+  if (!total) {
+    el.innerHTML = "";
+    return;
+  }
+  const first = (poPage - 1) * PO_PAGE_SIZE + 1;
+  const last = Math.min(poPage * PO_PAGE_SIZE, total);
+  const btn = (label, target, { active = false, disabled = false } = {}) =>
+    `<button type="button" data-po-page="${target}" ${disabled ? "disabled" : ""} class="min-w-[2rem] px-2 py-1 rounded-md border text-sm ${
+      active ? "bg-brand-blue text-white border-brand-blue" : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
+    } ${disabled ? "opacity-40 cursor-default" : ""}">${label}</button>`;
+  el.innerHTML =
+    `<span class="text-xs text-gray-500">Orders ${first.toLocaleString("en-PH")}&ndash;${last.toLocaleString("en-PH")} of ${total.toLocaleString("en-PH")}</span>` +
+    (pages > 1
+      ? `<div class="flex flex-wrap items-center gap-1">` +
+        btn("‹ Prev", poPage - 1, { disabled: poPage <= 1 }) +
+        cupPrintsPagerItems(poPage, pages).map((n) => (n === "…" ? `<span class="px-1 text-gray-400">…</span>` : btn(n, n, { active: n === poPage }))).join("") +
+        btn("Next ›", poPage + 1, { disabled: poPage >= pages }) +
+        `</div>`
+      : "");
+  el.querySelectorAll("button[data-po-page]:not([disabled])").forEach((b) =>
+    b.addEventListener("click", () => {
+      poPage = Number(b.dataset.poPage);
+      renderPurchaseOrders();
+      document.getElementById("poBody").scrollIntoView({ block: "start" });
+    })
+  );
 }
 
 const poBodyEl = document.getElementById("poBody");
@@ -10325,6 +10395,7 @@ poBodyEl.addEventListener("change", async (e) => {
 poBodyEl.addEventListener("click", async (e) => {
   if (e.target.closest(".po-sort")) {
     poFilters.dir = poFilters.dir === "desc" ? "asc" : "desc";
+    poPage = 1;
     return renderPurchaseOrders();
   }
   const toggle = e.target.closest(".po-toggle");
@@ -10366,14 +10437,19 @@ poBodyEl.addEventListener("click", async (e) => {
     loadPurchaseOrders(opsPO.year);
   }
 });
-document.getElementById("poYear").addEventListener("change", (e) => loadPurchaseOrders(Number(e.target.value)));
+document.getElementById("poYear").addEventListener("change", (e) => {
+  poPage = 1;
+  loadPurchaseOrders(Number(e.target.value));
+});
 document.getElementById("poSearch").addEventListener("input", (e) => {
   poFilters.q = e.target.value;
+  poPage = 1;
   renderPurchaseOrders();
 });
 [["poFilterSupplier", "supplier"], ["poFilterStatus", "status"], ["poFilterMonth", "month"]].forEach(([id, key]) => {
   document.getElementById(id).addEventListener("change", (e) => {
     poFilters[key] = e.target.value;
+    poPage = 1;
     renderPurchaseOrders();
   });
 });
@@ -10381,6 +10457,7 @@ document.getElementById("poClearFilters").addEventListener("click", () => {
   Object.assign(poFilters, { q: "", supplier: "", status: "", month: "" });
   document.getElementById("poSearch").value = "";
   ["poFilterSupplier", "poFilterStatus", "poFilterMonth"].forEach((id) => (document.getElementById(id).value = ""));
+  poPage = 1;
   renderPurchaseOrders();
 });
 
@@ -10428,9 +10505,18 @@ document.getElementById("opsPoSave").addEventListener("click", async () => {
     return;
   }
   opsCloseModal("poModal");
+  poPage = 1;
   loadPurchaseOrders(Number(document.getElementById("poDateInput").value.slice(0, 4)));
 });
 document.getElementById("poPayCancel").addEventListener("click", () => opsCloseModal("poPayModal"));
+document.getElementById("poMonthlyClose").addEventListener("click", () => opsCloseModal("poMonthlyModal"));
+document.getElementById("poMonthlyModal").addEventListener("click", (e) => {
+  if (e.target.id === "poMonthlyModal") opsCloseModal("poMonthlyModal");
+});
+document.addEventListener("keydown", (e) => {
+  const m = document.getElementById("poMonthlyModal");
+  if (e.key === "Escape" && !m.classList.contains("hidden")) opsCloseModal("poMonthlyModal");
+});
 document.getElementById("poPaySave").addEventListener("click", async () => {
   const errorEl = document.getElementById("poPayError");
   try {
