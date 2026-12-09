@@ -1032,6 +1032,9 @@ def init_db():
     cur.execute("ALTER TABLE ops_purchase_orders ADD COLUMN IF NOT EXISTS boxes INTEGER")
     cur.execute("ALTER TABLE ops_purchase_orders ADD COLUMN IF NOT EXISTS delivery_date DATE")
     cur.execute("ALTER TABLE ops_suppliers ADD COLUMN IF NOT EXISTS terms TEXT")
+    # who to call at the supplier
+    cur.execute("ALTER TABLE ops_suppliers ADD COLUMN IF NOT EXISTS contact_person TEXT")
+    cur.execute("ALTER TABLE ops_suppliers ADD COLUMN IF NOT EXISTS contact_number TEXT")
     cur.execute("ALTER TABLE ops_po_payments ADD COLUMN IF NOT EXISTS note TEXT")
 
     cur.execute(
@@ -8391,7 +8394,7 @@ def api_ops_electric_set():
 def api_ops_suppliers():
     cur = get_db().cursor()
     cur.execute(
-        """SELECT s.id, s.name, s.location, s.product, s.terms,
+        """SELECT s.id, s.name, s.location, s.product, s.terms, s.contact_person, s.contact_number,
                   COALESCE((SELECT SUM(amount) FROM ops_purchase_orders WHERE supplier_id = s.id), 0) AS ordered,
                   COALESCE((SELECT SUM(p.amount) FROM ops_po_payments p
                             JOIN ops_purchase_orders po ON po.id = p.po_id
@@ -8419,10 +8422,12 @@ def api_ops_supplier_create():
     if cur.fetchone():
         return _ops_error(f"There is already a supplier called {name}.")
     cur.execute(
-        "INSERT INTO ops_suppliers (name, location, product, terms) VALUES (%s,%s,%s,%s) RETURNING id",
+        "INSERT INTO ops_suppliers (name, location, product, terms, contact_person, contact_number) "
+        "VALUES (%s,%s,%s,%s,%s,%s) RETURNING id",
         (
             name, (data.get("location") or "").strip() or None, (data.get("product") or "").strip() or None,
             (data.get("terms") or "").strip() or None,
+            (data.get("contact_person") or "").strip() or None, (data.get("contact_number") or "").strip() or None,
         ),
     )
     new_id = cur.fetchone()["id"]
@@ -8435,7 +8440,11 @@ def api_ops_supplier_create():
 @superuser_required
 def api_ops_supplier_update(supplier_id):
     data = request.get_json(force=True)
-    updates = {f: (data[f] or "").strip() or None for f in ("name", "location", "product", "terms") if f in data}
+    updates = {
+        f: (data[f] or "").strip() or None
+        for f in ("name", "location", "product", "terms", "contact_person", "contact_number")
+        if f in data
+    }
     if "name" in updates and not updates["name"]:
         return _ops_error("A supplier needs a name.")
     if not updates:

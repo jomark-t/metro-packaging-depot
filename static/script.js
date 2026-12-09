@@ -9736,13 +9736,15 @@ async function loadSuppliers() {
   try {
     opsSuppliers = (await opsApi("/api/ops/suppliers")).suppliers;
   } catch (err) {
-    body.innerHTML = `<tr><td colspan="8" class="text-sm text-gray-500 p-6 text-center">${escapeHtml(err.message)}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="10" class="text-sm text-gray-500 p-6 text-center">${escapeHtml(err.message)}</td></tr>`;
     return;
   }
   body.innerHTML = opsSuppliers.length
     ? opsSuppliers
         .map((s) => `<tr>
           <td class="px-3 py-1.5 font-medium text-gray-900"><button type="button" class="supplier-open hover:text-brand-blue text-left" data-id="${s.id}">${escapeHtml(s.name)} &rsaquo;</button></td>
+          <td class="px-3 py-1.5">${opsText(s.contact_person, `data-id="${s.id}" data-f="contact_person"`, "", 'placeholder="—"')}</td>
+          <td class="px-3 py-1.5">${opsText(s.contact_number, `data-id="${s.id}" data-f="contact_number"`, "", 'inputmode="tel" placeholder="—"')}</td>
           <td class="px-3 py-1.5">${opsText(s.location, `data-id="${s.id}" data-f="location"`)}</td>
           <td class="px-3 py-1.5">${opsText(s.product, `data-id="${s.id}" data-f="product"`)}</td>
           <td class="px-3 py-1.5">${opsText(s.terms, `data-id="${s.id}" data-f="terms"`, "", 'placeholder="Pay on order"')}</td>
@@ -9752,7 +9754,7 @@ async function loadSuppliers() {
           <td class="px-3 py-1.5 text-right whitespace-nowrap">${OPS_EDIT && s.balance > 0.005 ? `<button type="button" class="supplier-pay text-xs border border-gray-300 rounded-md px-2 py-0.5 hover:border-brand-blue hover:text-brand-blue transition" data-id="${s.id}">Pay</button>` : ""}
             ${OPS_EDIT ? `<button type="button" class="supplier-del text-gray-300 hover:text-red-600 ml-2" data-id="${s.id}" aria-label="Delete">&#10005;</button>` : ""}</td></tr>`)
         .join("")
-    : `<tr><td colspan="8" class="text-sm text-gray-400 p-6 text-center">No suppliers yet.</td></tr>`;
+    : `<tr><td colspan="10" class="text-sm text-gray-400 p-6 text-center">No suppliers yet.</td></tr>`;
 }
 
 document.getElementById("suppliersBody").addEventListener("change", async (e) => {
@@ -9794,7 +9796,7 @@ document.getElementById("suppliersBody").addEventListener("click", async (e) => 
   loadSuppliers();
 });
 document.getElementById("supplierAddBtn").addEventListener("click", () => {
-  ["supplierName", "supplierLocation", "supplierProduct"].forEach((id) => (document.getElementById(id).value = ""));
+  ["supplierName", "supplierContactPerson", "supplierContactNumber", "supplierLocation", "supplierProduct"].forEach((id) => (document.getElementById(id).value = ""));
   document.getElementById("supplierError").classList.add("hidden");
   opsOpenModal("supplierModal");
   document.getElementById("supplierName").focus();
@@ -9823,6 +9825,8 @@ document.getElementById("supplierSave").addEventListener("click", async () => {
   try {
     await opsApi("/api/ops/suppliers", "POST", {
       name: document.getElementById("supplierName").value,
+      contact_person: document.getElementById("supplierContactPerson").value,
+      contact_number: document.getElementById("supplierContactNumber").value,
       location: document.getElementById("supplierLocation").value,
       product: document.getElementById("supplierProduct").value,
     });
@@ -10135,6 +10139,8 @@ async function openSupplierCard(supplierId) {
     </div>
     <div class="p-6 flex flex-col gap-5">
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        ${field("Contact person", "contact_person", s.contact_person, "Not on file")}
+        ${field("Contact number", "contact_number", s.contact_number, "Not on file")}
         ${field("Location", "location", s.location, "Not on file")}
         ${field("Product", "product", s.product, "Not on file")}
         ${field("Terms", "terms", s.terms, "Pay on order")}
@@ -10344,34 +10350,40 @@ function renderPoMonthly() {
   });
 }
 
-function renderPoPager(total, pages) {
-  const el = document.getElementById("poPager");
+// "Orders 1-20 of 186" and Prev / numbers / Next, drawn into `host`; onPage(n) is
+// called with the page that was picked. Used by the tables that show a page at a time.
+function renderTablePager(host, { page, pages, total, size, noun, onPage }) {
   if (!total) {
-    el.innerHTML = "";
+    host.innerHTML = "";
     return;
   }
-  const first = (poPage - 1) * PO_PAGE_SIZE + 1;
-  const last = Math.min(poPage * PO_PAGE_SIZE, total);
+  const first = (page - 1) * size + 1;
+  const last = Math.min(page * size, total);
   const btn = (label, target, { active = false, disabled = false } = {}) =>
-    `<button type="button" data-po-page="${target}" ${disabled ? "disabled" : ""} class="min-w-[2rem] px-2 py-1 rounded-md border text-sm ${
+    `<button type="button" data-tp="${target}" ${disabled ? "disabled" : ""} class="min-w-[2rem] px-2 py-1 rounded-md border text-sm ${
       active ? "bg-brand-blue text-white border-brand-blue" : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
     } ${disabled ? "opacity-40 cursor-default" : ""}">${label}</button>`;
-  el.innerHTML =
-    `<span class="text-xs text-gray-500">Orders ${first.toLocaleString("en-PH")}&ndash;${last.toLocaleString("en-PH")} of ${total.toLocaleString("en-PH")}</span>` +
+  host.innerHTML =
+    `<span class="text-xs text-gray-500">${noun} ${first.toLocaleString("en-PH")}&ndash;${last.toLocaleString("en-PH")} of ${total.toLocaleString("en-PH")}</span>` +
     (pages > 1
       ? `<div class="flex flex-wrap items-center gap-1">` +
-        btn("‹ Prev", poPage - 1, { disabled: poPage <= 1 }) +
-        cupPrintsPagerItems(poPage, pages).map((n) => (n === "…" ? `<span class="px-1 text-gray-400">…</span>` : btn(n, n, { active: n === poPage }))).join("") +
-        btn("Next ›", poPage + 1, { disabled: poPage >= pages }) +
+        btn("‹ Prev", page - 1, { disabled: page <= 1 }) +
+        cupPrintsPagerItems(page, pages).map((n) => (n === "…" ? `<span class="px-1 text-gray-400">…</span>` : btn(n, n, { active: n === page }))).join("") +
+        btn("Next ›", page + 1, { disabled: page >= pages }) +
         `</div>`
       : "");
-  el.querySelectorAll("button[data-po-page]:not([disabled])").forEach((b) =>
-    b.addEventListener("click", () => {
-      poPage = Number(b.dataset.poPage);
+  host.querySelectorAll("button[data-tp]:not([disabled])").forEach((b) => b.addEventListener("click", () => onPage(Number(b.dataset.tp))));
+}
+
+function renderPoPager(total, pages) {
+  renderTablePager(document.getElementById("poPager"), {
+    page: poPage, pages, total, size: PO_PAGE_SIZE, noun: "Orders",
+    onPage: (n) => {
+      poPage = n;
       renderPurchaseOrders();
       document.getElementById("poBody").scrollIntoView({ block: "start" });
-    })
-  );
+    },
+  });
 }
 
 const poBodyEl = document.getElementById("poBody");
@@ -10541,6 +10553,10 @@ document.getElementById("poPaySave").addEventListener("click", async () => {
 const expSort = { operating: { key: "expense_date", dir: -1 }, capital: { key: "expense_date", dir: -1 } };
 let opExpData = null;
 let capData = null;
+// Operating Expense shows a page at a time; anything that changes the list
+// (a filter, the sort, the year) goes back to page one
+const OPEXP_PAGE_SIZE = 30;
+let opExpPage = 1;
 
 // one spelling per name, ignoring case ("Printing materials" / "Printing Materials")
 function expUnique(values) {
@@ -10646,6 +10662,18 @@ function renderOperatingExpense() {
   );
   const total = rows.reduce((n, x) => n + x.amount, 0);
   const noun = (n) => `expense${n === 1 ? "" : "s"}`;
+  // one page of the list (an edit elsewhere can leave the page being looked at past the end)
+  const opPages = Math.max(1, Math.ceil(rows.length / OPEXP_PAGE_SIZE));
+  opExpPage = Math.min(Math.max(1, opExpPage), opPages);
+  const pageRows = rows.slice((opExpPage - 1) * OPEXP_PAGE_SIZE, opExpPage * OPEXP_PAGE_SIZE);
+  renderTablePager(el("opExpPager"), {
+    page: opExpPage, pages: opPages, total: rows.length, size: OPEXP_PAGE_SIZE, noun: "Expenses",
+    onPage: (n) => {
+      opExpPage = n;
+      renderOperatingExpense();
+      el("opExpBody").closest(".overflow-x-auto").scrollIntoView({ block: "start" });
+    },
+  });
   el("opExpSubtitle").textContent = !data.expenses.length
     ? "The same list as Admin \u203a Expenses, without the capital items."
     : active
@@ -10655,7 +10683,7 @@ function renderOperatingExpense() {
   const cell = (v) => escapeHtml(v || "") || "\u2014";
   const body = el("opExpBody");
   body.innerHTML = rows.length
-    ? rows
+    ? pageRows
         .map(
           (x) => `<tr>
           <td class="px-3 py-1.5 whitespace-nowrap">${opsDateLabel(x.expense_date)}</td>
@@ -10667,7 +10695,7 @@ function renderOperatingExpense() {
           <td class="px-3 py-1.5 text-gray-500">${cell(x.note)}</td></tr>`
         )
         .join("") +
-      `<tr class="font-semibold bg-gray-50"><td class="px-3 py-2" colspan="4">Total${active ? " (filtered)" : ""}</td><td class="px-3 py-2">${opsPeso(total)}</td><td colspan="2"></td></tr>`
+      `<tr class="font-semibold bg-gray-50"><td class="px-3 py-2" colspan="4">Total &middot; all ${rows.length.toLocaleString("en-PH")} ${noun(rows.length)}${active ? " (filtered)" : ""}</td><td class="px-3 py-2">${opsPeso(total)}</td><td colspan="2"></td></tr>`
     : `<tr><td colspan="7" class="text-sm text-gray-400 p-6 text-center">${data.expenses.length ? "Nothing matches these filters." : `Nothing in ${data.year}.`}</td></tr>`;
   expArrows("operatingExpenseView", "operating");
 }
@@ -10676,13 +10704,20 @@ wireExpSort(
   "operatingExpenseView", "operating",
   ["expense_date", "item", "category", "description", "amount", "paid_by", "note"],
   ["expense_date", "amount"],
-  renderOperatingExpense
+  () => {
+    opExpPage = 1;
+    renderOperatingExpense();
+  }
 );
 ["opExpSearch", "opExpCategory", "opExpPaidBy", "opExpMonth"].forEach((id) =>
-  document.getElementById(id).addEventListener("input", renderOperatingExpense)
+  document.getElementById(id).addEventListener("input", () => {
+    opExpPage = 1;
+    renderOperatingExpense();
+  })
 );
 document.getElementById("opExpClear").addEventListener("click", () => {
   ["opExpSearch", "opExpCategory", "opExpPaidBy", "opExpMonth"].forEach((id) => (document.getElementById(id).value = ""));
+  opExpPage = 1;
   renderOperatingExpense();
 });
 
@@ -10790,7 +10825,10 @@ document.getElementById("capExpBody").addEventListener("change", async (e) => {
   }
   loadCapitalExpense(Number(document.getElementById("capExpYear").value) || undefined);
 });
-document.getElementById("opExpYear").addEventListener("change", (e) => loadOperatingExpense(Number(e.target.value)));
+document.getElementById("opExpYear").addEventListener("change", (e) => {
+  opExpPage = 1;
+  loadOperatingExpense(Number(e.target.value));
+});
 document.getElementById("capExpYear").addEventListener("change", (e) => loadCapitalExpense(Number(e.target.value)));
 
 // ---------------------------------------------------------------------------

@@ -1815,11 +1815,13 @@
         <button id="supplierAddBtn" class="ops-edit-only bg-brand-green text-white text-sm font-semibold px-3 py-2 rounded-lg hover:opacity-90 transition whitespace-nowrap">+ Add supplier</button>
       </div>
     </div>
-    <div class="overflow-x-auto border border-gray-200 rounded-xl bg-white shadow-sm max-w-6xl">
+    <div class="overflow-x-auto border border-gray-200 rounded-xl bg-white shadow-sm max-w-7xl">
       <table class="w-full text-sm">
         <thead>
           <tr class="text-[10px] uppercase tracking-wide font-mono text-gray-400 bg-gray-50 border-b border-gray-200">
             <th class="text-left px-3 py-2">Supplier</th>
+            <th class="text-left px-3 py-2">Contact person</th>
+            <th class="text-left px-3 py-2">Contact number</th>
             <th class="text-left px-3 py-2">Location</th>
             <th class="text-left px-3 py-2">Product</th>
             <th class="text-left px-3 py-2">Terms</th>
@@ -1900,6 +1902,7 @@
         <tbody id="opExpBody" class="divide-y divide-gray-100"></tbody>
       </table>
     </div>
+    <div id="opExpPager" class="flex flex-wrap items-center justify-between gap-2 mt-3"></div>
     <p class="text-xs text-gray-400 mt-2">Read-only here - add or change expenses from Admin &rsaquo; Expenses and they show up in both places.</p>
   </div>
 
@@ -1966,6 +1969,16 @@
         <span class="text-xs text-gray-500 block mb-1">Name</span>
         <input id="supplierName" type="text" class="w-full border border-gray-300 rounded-lg px-2 py-1.5" />
       </label>
+      <div class="grid grid-cols-2 gap-2 mb-2">
+        <label class="text-sm">
+          <span class="text-xs text-gray-500 block mb-1">Contact person <span class="text-gray-400">(optional)</span></span>
+          <input id="supplierContactPerson" type="text" class="w-full border border-gray-300 rounded-lg px-2 py-1.5" />
+        </label>
+        <label class="text-sm">
+          <span class="text-xs text-gray-500 block mb-1">Contact number <span class="text-gray-400">(optional)</span></span>
+          <input id="supplierContactNumber" type="text" inputmode="tel" class="w-full border border-gray-300 rounded-lg px-2 py-1.5" />
+        </label>
+      </div>
       <div class="grid grid-cols-2 gap-2 mb-2">
         <label class="text-sm">
           <span class="text-xs text-gray-500 block mb-1">Location <span class="text-gray-400">(optional)</span></span>
