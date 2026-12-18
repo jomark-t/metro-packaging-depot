@@ -329,6 +329,15 @@
   .pm-list tr.pm-nolid th span { font-size: 11px; }
   .pm-card .pm-family { padding: .75rem 1.1rem; }
   .pm-sizenav .pm-sizebtn { font-size: .9rem; padding: .35rem .95rem; }
+  /* lid group headers inside a cup's price list, and the Blue / Orange cards under Double Wall */
+  .pm-card .pm-list tbody tr.pm-lidgroup th {
+    background: #f3f4f6 !important; position: static; font-size: 11px !important; font-weight: 700;
+    text-transform: uppercase; letter-spacing: .07em !important; color: #6b7280; padding: .4rem 1.1rem;
+    border-top: 1px solid #e5e7eb;
+  }
+  .pm-card .pm-family.pm-colour { background: #fff; color: #111827; border-bottom: 1px solid #e5e7eb; }
+  .pm-card .pm-family.pm-colour span { color: #6b7280 !important; }
+  .pm-card .pm-family.pm-colour span.pm-dot { display: inline-block; width: .85rem; height: .85rem; border-radius: 999px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.15); }
   @media (max-width: 640px) {
     .pm-list tbody td { font-size: 1.15rem; width: 6rem; padding: .6rem .6rem; }
     .pm-card .pm-list tbody th { font-size: .95rem !important; padding: .6rem .8rem; white-space: normal; }

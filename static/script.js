@@ -4502,7 +4502,21 @@ const PRINT_INK = {
   "navy blue": "#1b2a5e", "deep blue": "#1d3f8f", blue: "#2f5bd6",
   "teal blue": "#17787f", pink: "#f08cad", "baby pink": "#f2b8c6",
   orange: "#e8862a", silver: "#c0c4cc", grey: "#9aa0a6", gray: "#9aa0a6",
+  "royal blue": "#2a4fc9", "sky blue": "#6fb4e8", "light blue": "#8fbfe8", purple: "#7b3fa0",
+  maroon: "#6d1f2b", turquoise: "#2bb5b0", beige: "#d9c7a3", cream: "#f3ead2",
+  peach: "#f4b48f", coral: "#ec6a5c", tan: "#c19a6b", magenta: "#c2257f",
 };
+
+// Shade words that lighten or darken whatever colour follows them.
+const PRINT_INK_SHADE = { light: ["#ffffff", 0.38], pale: ["#ffffff", 0.5], neon: ["#ffffff", 0.12], dark: ["#000000", 0.35] };
+
+function hexToRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function rgbToHex(rgb) {
+  return "#" + rgb.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
+}
 
 const PRINT_STATUS_LABEL = {
   ongoing: "Ongoing", partial: "Partial", not_started: "Not started",
@@ -4576,8 +4590,41 @@ function savePrintPrefs() {
   }
 }
 
+// An ink is usually one of the named colours, but people write blends
+// ("yellow orange", "red - orange", "light green"). Read the name as the
+// colours it mentions and mix them evenly, so a blend looks like what it
+// says rather than falling back to grey. A shade word (light, dark, ...)
+// tints the colour right after it. Nothing recognised stays grey.
 function inkColor(name) {
-  return PRINT_INK[(name || "").trim().toLowerCase()] || "#9ca3af";
+  const key = (name || "").trim().toLowerCase();
+  if (PRINT_INK[key]) return PRINT_INK[key];
+  const words = key.replace(/[-\/&+,]|\band\b/g, " ").split(/\s+/).filter(Boolean);
+  const found = [];
+  let shade = null;
+  for (let i = 0; i < words.length; ) {
+    let hit = null;
+    for (let len = Math.min(3, words.length - i); len >= 1 && !hit; len--) {
+      const phrase = words.slice(i, i + len).join(" ");
+      if (PRINT_INK[phrase]) hit = [PRINT_INK[phrase], len];
+    }
+    if (hit) {
+      let rgb = hexToRgb(hit[0]);
+      if (shade) {
+        const [to, amount] = PRINT_INK_SHADE[shade];
+        const t = hexToRgb(to);
+        rgb = rgb.map((v, k) => v + (t[k] - v) * amount);
+        shade = null;
+      }
+      found.push(rgb);
+      i += hit[1];
+    } else {
+      if (PRINT_INK_SHADE[words[i]]) shade = words[i];
+      i += 1;
+    }
+  }
+  if (!found.length) return "#9ca3af";
+  const mix = [0, 1, 2].map((k) => found.reduce((sum, c) => sum + c[k], 0) / found.length);
+  return rgbToHex(mix);
 }
 
 // Black or white lettering, whichever stays readable on the ink. Inks run
@@ -5886,6 +5933,12 @@ function cupItemCellHTML(i) {
   return `<td><span class="font-medium text-gray-900 whitespace-nowrap">${escapeHtml(i.label || "")}</span>${colourHTML}</td>`;
 }
 function cupLidCellHTML(i) {
+  // a split line lists each lid with its share of the cups
+  if (i.lid_split) {
+    return `<td>${i.lids.map((l) => `<div class="text-gray-500 whitespace-nowrap">${escapeHtml(l.label || "Lid")}
+      <span class="text-gray-400">×${Number(l.quantity).toLocaleString("en-PH")}</span></div>`).join("")}${
+      i.no_lid_qty ? `<div class="text-gray-400 italic whitespace-nowrap">No lid ×${Number(i.no_lid_qty).toLocaleString("en-PH")}</div>` : ""}</td>`;
+  }
   return `<td><span class="text-gray-500 whitespace-nowrap">${escapeHtml(i.lid_label && i.lid_label !== "—" ? i.lid_label : "—")}</span></td>`;
 }
 function cupQtyCellHTML(i) {
@@ -6652,7 +6705,11 @@ function poItemRow(item) {
   const cupOptions =
     `<option value="">${item && !item.product_id ? escapeHtml(item.label || "Pick a cup…") : "Pick a cup…"}</option>` +
     (missingCup ? `<option value="${item.product_id}">${escapeHtml(item.label || "")}</option>` : "") +
-    cat.cups.map((c) => `<option value="${c.id}">${escapeHtml(c.label)}</option>`).join("");
+    // Double Wall BLUE is a price-list row, not a cup to pick: Blue (and
+    // Orange) is chosen as the colour of a Double Wall cup, which is then
+    // priced from it. An old line already on that cup still shows it above.
+    cat.cups.filter((c) => c.family !== "Double Wall BLUE")
+      .map((c) => `<option value="${c.id}">${escapeHtml(c.label)}</option>`).join("");
 
   const tr = document.createElement("tr");
   tr.innerHTML = `
@@ -6661,7 +6718,11 @@ function poItemRow(item) {
       <select class="po-cup-colour w-full border border-gray-200 rounded px-2 py-1 mt-1 text-xs hidden"></select>
       <input class="po-cup-colour-text w-full border border-gray-200 rounded px-2 py-1 mt-1 text-xs hidden" placeholder="Cup colour (optional)" />
     </td>
-    <td class="py-1 pr-2"><select class="po-lid w-full border border-gray-300 rounded px-2 py-1" disabled><option value="">Pick a cup first</option></select></td>
+    <td class="py-1 pr-2 align-top">
+      <select class="po-lid w-full border border-gray-300 rounded px-2 py-1" disabled><option value="">Pick a cup first</option></select>
+      <div class="po-lid-split hidden"></div>
+      <button type="button" class="po-lid-toggle hidden mt-1 text-[11px] text-brand-blue hover:underline">Split lids, or fewer lids than cups</button>
+    </td>
     <td class="py-1 pr-2"><input class="po-ink w-full border border-gray-300 rounded px-2 py-1" placeholder="Black" list="poInkList" /></td>
     <td class="py-1 pr-2"><input class="po-qty w-full border border-gray-300 rounded px-2 py-1 text-right" type="number" min="0" step="1" /></td>
     <td class="py-1"><button class="po-remove text-gray-400 hover:text-red-600" aria-label="Remove">&#10005;</button></td>`;
@@ -6678,7 +6739,106 @@ function poItemRow(item) {
     lidSel.innerHTML =
       `<option value="">${cupSel.value ? "No lid" : "Pick a cup first"}</option>` +
       options.map((l) => `<option value="${l.id}">${escapeHtml(l.family)}</option>`).join("");
+    splitBtn.classList.toggle("hidden", !cupSel.value);
+    // the split's own lid pickers follow the cup too, keeping what still fits
+    splitBox.querySelectorAll(".po-split-lid").forEach((sel) => {
+      const keep = sel.value;
+      sel.innerHTML = splitLidOptions();
+      sel.value = [...sel.options].some((o) => o.value === keep) ? keep : "";
+    });
   };
+
+  // Lid split: some clients want part of a run with one lid and part with
+  // another (150 strawless, 100 dome). The cup, colour and print colour stay
+  // one line - the print is one run - and the lids share its quantity.
+  const SPLIT_LABEL = "Split lids, or fewer lids than cups";
+  const splitBox = tr.querySelector(".po-lid-split");
+  const splitBtn = tr.querySelector(".po-lid-toggle");
+  let splitOn = false;
+  const splitLidOptions = () => {
+    const allowed = (cat.fits[cupSel.value] || []).map(String);
+    return `<option value="">Pick a lid…</option>` +
+      cat.lids.filter((l) => allowed.includes(String(l.id)))
+        .map((l) => `<option value="${l.id}">${escapeHtml(l.family)}</option>`).join("");
+  };
+  const splitRows = () => [...splitBox.querySelectorAll(".po-split-row")];
+  const lineTotal = () => Number(qty.value || 0);
+  const updateSplitNote = () => {
+    const note = splitBox.querySelector(".po-split-note");
+    if (!note) return;
+    const parts = splitRows().map((r) => Number(r.querySelector(".po-split-qty").value || 0));
+    const sum = parts.reduce((a, b) => a + b, 0);
+    const left = lineTotal() - sum;
+    const fmt = (n) => n.toLocaleString("en-PH");
+    // lids can cover fewer cups than the line (dine-in takes none), never more
+    note.textContent = left < 0
+      ? `${fmt(sum)} lids is more than the ${fmt(lineTotal())} cups on this line`
+      : `${fmt(sum)} lid${sum === 1 ? "" : "s"}` + (left > 0 ? ` · ${fmt(left)} cup${left === 1 ? "" : "s"} without a lid` : " · every cup has a lid");
+    note.className = `po-split-note text-[11px] mt-1 ${left < 0 ? "text-red-600" : "text-gray-500"}`;
+  };
+  const addSplitRow = (lidId, q, label) => {
+    const row = document.createElement("div");
+    row.className = "po-split-row flex items-center gap-1 mt-1 first:mt-0";
+    row.innerHTML = `
+      <select class="po-split-lid flex-1 min-w-0 border border-gray-300 rounded px-2 py-1">${splitLidOptions()}</select>
+      <input class="po-split-qty w-20 border border-gray-300 rounded px-2 py-1 text-right" type="number" min="0" step="1" placeholder="Qty" />
+      <button type="button" class="po-split-remove text-gray-400 hover:text-red-600" aria-label="Remove this lid">&#10005;</button>`;
+    const sel = row.querySelector(".po-split-lid");
+    if (lidId) {
+      if (![...sel.options].some((o) => o.value === String(lidId))) {
+        sel.insertAdjacentHTML("beforeend", `<option value="${lidId}">${escapeHtml(label || "")}</option>`);
+      }
+      sel.value = String(lidId);
+    }
+    const qInput = row.querySelector(".po-split-qty");
+    qInput.value = q || "";
+    qInput.addEventListener("input", updateSplitNote);
+    row.querySelector(".po-split-remove").addEventListener("click", () => {
+      row.remove();
+      if (!splitRows().length) exitSplit();
+      else updateSplitNote();
+    });
+    splitBox.insertBefore(row, splitBox.querySelector(".po-split-add"));
+    return row;
+  };
+  const enterSplit = (entries) => {
+    splitOn = true;
+    lidSel.classList.add("hidden");
+    splitBox.classList.remove("hidden");
+    splitBox.innerHTML = `<button type="button" class="po-split-add mt-1 text-[11px] text-brand-blue hover:underline">+ Add a lid</button>
+      <p class="po-split-note text-[11px] mt-1"></p>`;
+    splitBox.querySelector(".po-split-add").addEventListener("click", () => { addSplitRow("", "", ""); updateSplitNote(); });
+    (entries && entries.length ? entries : [{ lid_product_id: lidSel.value, quantity: lineTotal() }, {}])
+      .forEach((e) => addSplitRow(e.lid_product_id, e.quantity, e.label));
+    splitBtn.textContent = "Back to one lid";
+    updateSplitNote();
+  };
+  const exitSplit = () => {
+    const first = splitRows()[0];
+    const keep = first ? first.querySelector(".po-split-lid").value : "";
+    splitOn = false;
+    splitBox.innerHTML = "";
+    splitBox.classList.add("hidden");
+    lidSel.classList.remove("hidden");
+    if (keep && ![...lidSel.options].some((o) => o.value === keep)) {
+      lidSel.insertAdjacentHTML("beforeend", `<option value="${keep}">${escapeHtml(first.querySelector(".po-split-lid").selectedOptions[0].textContent)}</option>`);
+    }
+    lidSel.value = keep;
+    splitBtn.textContent = SPLIT_LABEL;
+  };
+  splitBtn.addEventListener("click", () => (splitOn ? exitSplit() : enterSplit()));
+  qty.addEventListener("input", () => { if (splitOn) updateSplitNote(); });
+  // what the save reads: null for the usual single lid, else the split
+  tr.poGetLids = () => (splitOn
+    ? splitRows().map((r) => {
+        const sel = r.querySelector(".po-split-lid");
+        return {
+          lid_product_id: sel.value ? Number(sel.value) : null,
+          lid: sel.value ? sel.selectedOptions[0].textContent : "",
+          quantity: Number(r.querySelector(".po-split-qty").value || 0),
+        };
+      })
+    : null);
 
   // Only Double Wall cups have a colour list, so only they show a colour
   // field. Other cups hide it (and drop anything typed); an existing line
@@ -6714,6 +6874,8 @@ function poItemRow(item) {
       }
       lidSel.value = String(item.lid_product_id);
     }
+    qty.value = item.quantity || "";
+    if (item.lid_split) enterSplit(item.lids);
     if (item.cup_color) {
       if (!colourSel.classList.contains("hidden")) {
         if (![...colourSel.options].some((o) => o.value === item.cup_color)) {
@@ -6811,13 +6973,18 @@ async function savePrintOrder({ draft } = {}) {
       const cupId = cupSel.value ? Number(cupSel.value) : null;
       const lidId = lidSel.value ? Number(lidSel.value) : null;
       const cup = cat.cups.find((c) => c.id === cupId);
-      const lid = cat.lids.find((l) => l.id === lidId);
+      // a lid split replaces the single lid: the first lid stands in for the
+      // line's own lid and the whole list goes along
+      const lids = tr.poGetLids ? tr.poGetLids() : null;
+      const lidIdUsed = lids ? lids[0].lid_product_id : lidId;
+      const lid = cat.lids.find((l) => l.id === lidIdUsed);
       return {
         id: tr.dataset.itemId ? Number(tr.dataset.itemId) : undefined,
         product_id: cupId,
-        lid_product_id: lidId,
+        lid_product_id: lidIdUsed,
+        lids: lids || undefined,
         label: cup ? cup.label : cupId ? cupSel.selectedOptions[0].textContent : "",
-        lid: lid ? lid.family : lidId ? lidSel.selectedOptions[0].textContent : "",
+        lid: lid ? lid.family : lids ? lids[0].lid : lidId ? lidSel.selectedOptions[0].textContent : "",
         // ink is per line: one order can print different colours on
         // different cups
         ink: tr.querySelector(".po-ink").value.trim(),
@@ -6845,6 +7012,27 @@ async function savePrintOrder({ draft } = {}) {
     placedSel.focus();
     alert("Pick who placed this order.");
     return;
+  }
+
+  // A lid split can cover fewer cups than the line (dine-in takes no lid) but
+  // never more, draft or not
+  for (const tr of document.querySelectorAll("#poItems tr")) {
+    const lids = tr.poGetLids && tr.poGetLids();
+    if (!lids) continue;
+    const total = Number(tr.querySelector(".po-qty").value || 0);
+    const ids = lids.map((l) => l.lid_product_id);
+    let problem = "";
+    if (lids.some((l) => !l.lid_product_id)) problem = "Pick a lid for every row of the lid split, or remove the empty one.";
+    else if (new Set(ids).size !== ids.length) problem = "The same lid is in the split twice - combine them into one row.";
+    else if (lids.some((l) => l.quantity <= 0)) problem = "Every lid in the split needs a quantity.";
+    else if (lids.reduce((n, l) => n + l.quantity, 0) > total) {
+      problem = `The lids add up to ${lids.reduce((n, l) => n + l.quantity, 0).toLocaleString("en-PH")} but the line is only ${total.toLocaleString("en-PH")} cups.`;
+    }
+    if (problem) {
+      tr.querySelector(".po-lid-split").classList.add("po-invalid");
+      alert(problem);
+      return;
+    }
   }
 
   // A draft can be saved half-filled; a finalized order needs its cups, the
@@ -11267,9 +11455,11 @@ function applyDiscountValue(v, regular) {
 // client's discount rows (`rules`), a row linked to this cup or lid replaces
 // the matching part - or the whole line, when its price covers cup and lid
 // together. `discountApplied` says one did; `source` names the row.
-function priceBreakdown(cup, lid, qty, rules) {
+// tierQty: the quantity that picks the print tier when it isn't the line's own
+// (a lid-split line is one print run, so each lid's share uses the whole run)
+function priceBreakdown(cup, lid, qty, rules, tierQty) {
   if (!cup) return { print: 0, lid: 0, unit: 0, regularUnit: 0, regularPrint: 0, discountApplied: false, fallback: false, source: "" };
-  const regular = qty >= 1000 ? cup.print_only_1k : cup.print_only_sub1k;
+  const regular = (tierQty || qty) >= 1000 ? cup.print_only_1k : cup.print_only_sub1k;
   const regularPrint = regular != null ? regular : (cup.print_only_sub1k != null ? cup.print_only_sub1k : cup.print_only_1k) || 0;
   const regularLid = lid ? (lid.wholesale != null ? lid.wholesale : lid.retail) || 0 : 0;
   const regularUnit = Math.round((regularPrint + regularLid) * 100) / 100;
@@ -12108,7 +12298,27 @@ const money2 = (n) => Number(n).toFixed(2);
 
 // One cup, one short list: the cup on its own, then every lid that fits it,
 // with the price per cup at each quantity. Nothing to read across.
-function priceCard(cup, cat, sizes) {
+// The lids for one cup, split under headers: hard lids lead for Double Wall
+// (its main lid), plastic lids lead for everything else. Hard lids (the hot
+// coffee ones) always show in full, black included; a black plastic lid only
+// shows on a black cup.
+function pricingLidGroups(cup, lids) {
+  const blackCup = /black/i.test(cup.family);
+  const hard = lids.filter((l) => /hard lid/i.test(l.family));
+  const plastic = lids.filter((l) => !/hard lid/i.test(l.family) && (blackCup || !/black/i.test(l.family)));
+  const groups = /^Double Wall/.test(cup.family)
+    ? [["Hard lids", hard], ["Plastic lids", plastic]]
+    : [["Plastic lids", plastic], ["Hard lids", hard]];
+  return groups.filter(([, list]) => list.length);
+}
+
+// Blue and Orange Double Wall carry their own prices (the Double Wall BLUE
+// rows) but are shown inside the Double Wall tab, under the regular cup.
+const PRICING_COLOUR_DOTS = { Blue: "#2563eb", Orange: "#f97316" };
+
+// colour: { names: [...] } draws a lighter header with a colour dot per name,
+// no size picker
+function priceCard(cup, cat, sizes, colour) {
   const fitIds = (cat.fits[String(cup.id)] || []).map(String);
   const lids = cat.lids.filter((l) => fitIds.includes(String(l.id)));
   const hasPrint = cup.print_only_1k != null || cup.print_only_sub1k != null;
@@ -12120,11 +12330,18 @@ function priceCard(cup, cat, sizes) {
       <td>${hasPrint ? `${peso}${money2(priceFor(cup, lid, 500))}` : "—"}</td>
       <td>${hasPrint ? `${peso}${money2(priceFor(cup, lid, 1000))}` : "—"}</td>
     </tr>`;
+  const groupRows = pricingLidGroups(cup, lids).map(([title, list]) =>
+    `<tr class="pm-lidgroup"><th colspan="3">${title}</th></tr>` +
+    list.map((l) => row(escapeHtml(l.family), l)).join("")).join("");
+  const heading = colour
+    ? colour.names.map((n) => `<span class="pm-dot" style="background:${PRICING_COLOUR_DOTS[n] || "#9ca3af"}"></span>`).join("") +
+      `<h4 class="font-display font-semibold text-lg">${colour.names.map(escapeHtml).join(" &amp; ")}</h4>`
+    : `<h4 class="font-display font-semibold text-lg">${escapeHtml(sizes ? cup.family : cup.label)}</h4>`;
   return `
-    <section class="pm-card border border-gray-200 bg-white rounded-xl shadow-sm overflow-hidden">
-      <div class="pm-family">
-        <h4 class="font-display font-semibold text-lg">${escapeHtml(sizes ? cup.family : cup.label)}</h4>
-        <span class="text-xs">price per cup</span>
+    <section class="pm-card border border-gray-200 bg-white rounded-xl shadow-sm overflow-hidden${colour ? " mt-4" : ""}">
+      <div class="pm-family${colour ? " pm-colour" : ""}">
+        ${heading}
+        <span class="text-xs">price per cup${colour ? ` · Double Wall ${escapeHtml(cup.size || "")}` : ""}</span>
         ${sizes && sizes.length > 1
           ? `<nav class="pm-sizenav">${sizes.map((s) =>
               `<button type="button" class="pm-sizebtn${s === (cup.size || cup.family) ? " is-on" : ""}" data-size="${escapeHtml(s)}">${escapeHtml(s)}</button>`).join("")}</nav>`
@@ -12136,7 +12353,7 @@ function priceCard(cup, cat, sizes) {
         </tr></thead>
         <tbody>
           ${row("No lid <span>cup only</span>", null, "pm-nolid")}
-          ${lids.map((l) => row(escapeHtml(l.family), l)).join("")}
+          ${groupRows}
         </tbody>
       </table>
     </section>`;
@@ -12198,7 +12415,9 @@ function renderPricing() {
     : "Pick a cup size, then find the lid. Every price is per cup and already includes that lid.";
 
   // the tabs: the priority families first, then the rest; lids only to edit
-  const families = [...new Set(cat.cups.map((p) => p.family))];
+  // Double Wall BLUE is folded into the Double Wall tab, not a tab of its own
+  const folded = (p) => p.family === "Double Wall BLUE";
+  const families = [...new Set(cat.cups.filter((p) => !folded(p)).map((p) => p.family))];
   const priority = PRIORITY_FAMILIES.filter((f) => families.includes(f));
   const others = families.filter((f) => !PRIORITY_FAMILIES.includes(f)).sort();
   const tabs = [...priority, ...others, ...(pricingEdit && cat.lids.length ? ["Lids"] : [])];
@@ -12239,7 +12458,8 @@ function renderPricing() {
   });
 
   // one tab at a time; a search looks across all of them
-  const cups = cat.cups.filter((p) => (q ? p.label.toLowerCase().includes(q) : p.family === pricingTab));
+  const cups = cat.cups.filter((p) =>
+    q ? p.label.toLowerCase().includes(q) : p.family === pricingTab || (pricingTab === "Double Wall" && folded(p)));
   const lids = pricingEdit ? cat.lids.filter((p) => (q ? p.family.toLowerCase().includes(q) : pricingTab === "Lids")) : [];
 
   const groups = [];
@@ -12256,7 +12476,7 @@ function renderPricing() {
   }
 
   if (pricingEdit) {
-    host.innerHTML = groups.map((f) => editBlock(f.name, f.items, false)).join("") + (lids.length ? editBlock("Lids", lids, true) : "");
+    host.innerHTML = groups.map((f) => editBlock(f.name === "Double Wall BLUE" ? "Double Wall · Blue & Orange" : f.name, f.items, false)).join("") + (lids.length ? editBlock("Lids", lids, true) : "");
     host.querySelectorAll(".print-edit").forEach(wireEditCell);
     return;
   }
@@ -12265,13 +12485,18 @@ function renderPricing() {
   // and lists every cup it matches.
   let shown = cups;
   let sizes = null;
+  let colourCups = [];
   if (!q) {
     const sizeOf = (c) => c.size || c.family;
-    sizes = [...cups].sort((a, b) => parseInt(a.size) - parseInt(b.size)).map(sizeOf);
+    const base = cups.filter((c) => !folded(c));
+    sizes = [...base].sort((a, b) => parseInt(a.size) - parseInt(b.size)).map(sizeOf);
     if (!sizes.includes(pricingSize)) pricingSize = sizes[0];
-    shown = cups.filter((c) => sizeOf(c) === pricingSize);
+    shown = base.filter((c) => sizeOf(c) === pricingSize);
+    // the Blue / Orange prices for the size on show, below the regular cup
+    colourCups = cups.filter((c) => folded(c) && c.size === pricingSize);
   }
-  host.innerHTML = shown.map((c) => priceCard(c, cat, sizes)).join("");
+  host.innerHTML = shown.map((c) => priceCard(c, cat, sizes)).join("") +
+    colourCups.map((c) => priceCard(c, cat, null, { names: ["Blue", "Orange"] })).join("");
   host.querySelectorAll("[data-size]").forEach((btn) => btn.addEventListener("click", () => {
     pricingSize = btn.dataset.size;
     renderPricing();
@@ -12301,10 +12526,13 @@ function cqLine(l) {
     const cat = printCatalogue;
     const cup = cat.cups.find((c) => String(c.id) === String(l.cup));
     const lid = cat.lids.find((x) => String(x.id) === String(l.lid));
-    const auto = priceBreakdown(cup, lid, qty, cq.discounted ? cq.rules : null);
+    // Blue / Orange Double Wall is priced from the Double Wall BLUE row
+    const asId = l.colour && cat.price_as && cat.price_as[String(l.cup)] && cat.price_as[String(l.cup)][l.colour];
+    const priceCup = (asId && cat.cups.find((c) => c.id === asId)) || cup;
+    const auto = priceBreakdown(priceCup, lid, qty, cq.discounted ? cq.rules : null, l.tierQty);
     const edited = l.unit != null && l.unit !== "";
     const unit = edited ? Number(l.unit) : auto.unit;
-    const label = cup ? [cup.label, lid ? lid.family : ""].filter(Boolean).join(" + ") : "";
+    const label = cup ? [cup.label + (l.colour ? ` (${l.colour})` : ""), lid ? lid.family : ""].filter(Boolean).join(" + ") : "";
     return { cup, lid, qty, unit, auto, edited, label, custom: false,
              amount: Math.round(unit * qty * 100) / 100 };
   }
@@ -12602,7 +12830,9 @@ function cqWire() {
   body.querySelectorAll(".cq-cup").forEach((el) => el.addEventListener("change", () => {
     const l = cq.lines[Number(el.dataset.i)];
     l.cup = el.value;
-    l.lid = "";   // the old lid may not fit the new cup
+    l.colour = "";
+    l.lid = "";
+    l.tierQty = null;   // the old lid may not fit the new cup
     l.unit = null;
     cqRender();
   }));
@@ -12613,6 +12843,7 @@ function cqWire() {
   }));
   body.querySelectorAll(".cq-qty").forEach((el) => el.addEventListener("input", () => {
     cq.lines[Number(el.dataset.i)].qty = Number(el.value || 0);
+    cq.lines[Number(el.dataset.i)].tierQty = null;   // a hand-edited quantity prices on its own
     cqRefresh();
   }));
   body.querySelectorAll(".cq-desc").forEach((el) => el.addEventListener("input", () => {
@@ -12874,7 +13105,20 @@ async function openCupQuote(order) {
     const known = i.product_id && cat.cups.some((c) => c.id === i.product_id);
     if (known) {
       const lidKnown = i.lid_product_id && cat.lids.some((l) => l.id === i.lid_product_id);
-      lines.push({ kind: "cup", cup: String(i.product_id), lid: lidKnown ? String(i.lid_product_id) : "", qty: i.quantity, unit: null });
+      if (i.lid_split && i.lids.every((l) => cat.lids.some((x) => x.id === l.lid_product_id))) {
+        // one quote line per lid (plus the cups with no lid), all priced at
+        // the print tier of the whole run
+        i.lids.forEach((l) => lines.push({
+          kind: "cup", cup: String(i.product_id), colour: i.cup_color || "", lid: String(l.lid_product_id),
+          qty: l.quantity, tierQty: i.quantity, unit: null,
+        }));
+        if (i.no_lid_qty) lines.push({
+          kind: "cup", cup: String(i.product_id), colour: i.cup_color || "", lid: "",
+          qty: i.no_lid_qty, tierQty: i.quantity, unit: null,
+        });
+      } else {
+        lines.push({ kind: "cup", cup: String(i.product_id), colour: i.cup_color || "", lid: lidKnown ? String(i.lid_product_id) : "", qty: i.quantity, unit: null });
+      }
     } else {
       // a line the price list never matched keeps the price it was entered at
       const lidText = i.lid_label && i.lid_label !== "—" ? i.lid_label : "";

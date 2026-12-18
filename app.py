@@ -757,6 +757,19 @@ def init_db():
     )
     cur.execute("ALTER TABLE print_order_items ADD COLUMN IF NOT EXISTS lid_product_id INTEGER REFERENCES print_products(id)")
     cur.execute("ALTER TABLE print_order_items ADD COLUMN IF NOT EXISTS cup_color TEXT")
+    # A line whose cups go out with more than one lid (150 strawless + 100
+    # dome). Only lines with a real split have rows here; a plain single-lid
+    # line keeps using print_order_items.lid_product_id, which for a split
+    # line holds the first lid.
+    cur.execute(
+        """CREATE TABLE IF NOT EXISTS print_order_item_lids (
+            id SERIAL PRIMARY KEY,
+            item_id INTEGER NOT NULL REFERENCES print_order_items(id) ON DELETE CASCADE,
+            lid_product_id INTEGER NOT NULL REFERENCES print_products(id),
+            quantity INTEGER NOT NULL DEFAULT 0
+        )"""
+    )
+    cur.execute("CREATE INDEX IF NOT EXISTS print_order_item_lids_item_idx ON print_order_item_lids(item_id)")
     cur.execute("ALTER TABLE print_orders ADD COLUMN IF NOT EXISTS scheduled_date DATE")
     # an order still being worked out with the client - saved so it isn't
     # lost, but not yet confirmed. Finalizing just clears the flag.
@@ -4709,7 +4722,21 @@ def _attach_items_and_totals(orders):
            ORDER BY i.id""",
         (list(by_id),),
     )
-    for r in cur.fetchall():
+    rows = cur.fetchall()
+    cur.execute(
+        """SELECT l.item_id, l.lid_product_id, l.quantity, p.family
+           FROM print_order_item_lids l
+           LEFT JOIN print_products p ON p.id = l.lid_product_id
+           WHERE l.item_id = ANY(%s)
+           ORDER BY l.id""",
+        ([r["id"] for r in rows],),
+    )
+    splits = {}
+    for l in cur.fetchall():
+        splits.setdefault(l["item_id"], []).append(
+            {"lid_product_id": l["lid_product_id"], "label": l["family"] or "Lid", "quantity": l["quantity"]}
+        )
+    for r in rows:
         item = dict(r)
         # The catalogue name wins. The sheet wrote the same cup a dozen ways
         # - "D. Wall 8oz - Black", "DWall 8oz white", "D.Wall Black 8oz" -
@@ -4717,6 +4744,20 @@ def _attach_items_and_totals(orders):
         # original text stays on the row for tracing, not for display.
         item["label"] = " ".join(x for x in (item["family"], item["size"]) if x) or item["item_text"]
         item["lid_label"] = item["lid_family"] or item["lid_text"]
+        # every line carries its lids as a list: one entry for the usual single
+        # lid, several when the order splits them ("150 strawless + 100 dome")
+        item["lids"] = splits.get(item["id"]) or (
+            [{"lid_product_id": item["lid_product_id"], "label": item["lid_label"], "quantity": item["quantity"]}]
+            if item["lid_product_id"] or item["lid_text"] else []
+        )
+        item["lid_split"] = item["id"] in splits
+        if item["lid_split"]:
+            # the lids may cover fewer cups than the line (dine-in takes none)
+            item["no_lid_qty"] = max(item["quantity"] - sum(l["quantity"] for l in item["lids"]), 0)
+            parts = [f"{l['label']} ×{l['quantity']:,}" for l in item["lids"]]
+            if item["no_lid_qty"]:
+                parts.append(f"No lid ×{item['no_lid_qty']:,}")
+            item["lid_label"] = " · ".join(parts)
         # do the money in Decimal, hand out floats: NUMERIC arrives as
         # Decimal, which jsonify will not serialise
         price = item["unit_price"] or 0
@@ -4924,13 +4965,76 @@ def api_print_orders_history():
                     "page": page, "pages": pages, "limit": limit})
 
 
-def price_line(cur, product_id, lid_product_id, quantity):
+def _priced_product_id(cur, product_id, cup_color):
+    """The product whose prices a cup line uses. Blue and Orange Double Wall
+    cost what the Double Wall BLUE cup costs; every other line is priced as
+    the cup it names."""
+    if not product_id or (cup_color or "").strip() not in DOUBLE_WALL_BLUE_PRICED:
+        return product_id
+    cur.execute(
+        """SELECT b.id FROM print_products p
+           JOIN print_products b ON b.family = %s AND b.size = p.size AND b.kind = p.kind AND b.is_active
+           WHERE p.id = %s AND p.family = 'Double Wall'""",
+        (DOUBLE_WALL_BLUE_FAMILY, product_id),
+    )
+    row = cur.fetchone()
+    return row["id"] if row else product_id
+
+
+def _line_split(cur, i, quantity):
+    """The lid split a line asks for, as [(lid product id, lid name, quantity)],
+    or None when every cup has the same lid or none (the usual case). A split
+    is lids sharing part of the line's cups - 150 strawless and 100 dome on 250
+    cups - and the lids may cover fewer cups than the line: dine-in orders
+    often take no lid, so 200 lids on 250 cups leaves 50 without. They can
+    never cover more. Raises ValueError with a message for the form."""
+    entries = [l for l in (i.get("lids") or []) if l.get("lid_product_id")]
+    if not entries:
+        return None
+    out, seen = [], set()
+    for l in entries:
+        lid_id = int(l["lid_product_id"])
+        qty = int(l.get("quantity") or 0)
+        if lid_id in seen:
+            raise ValueError("The same lid is listed twice in a split - combine them into one.")
+        if qty <= 0:
+            raise ValueError("Each lid in a split needs a quantity.")
+        seen.add(lid_id)
+        cur.execute("SELECT family FROM print_products WHERE id=%s AND kind='lid'", (lid_id,))
+        row = cur.fetchone()
+        if row is None:
+            raise ValueError("One of the lids in the split is not on the price list.")
+        out.append((lid_id, row["family"], qty))
+    total = sum(q for _, _, q in out)
+    if total > quantity:
+        raise ValueError(f"The lids add up to {total:,} but the line is only {quantity:,} cups.")
+    if len(out) == 1 and total == quantity:
+        return None   # one lid on every cup is just a plain lid
+    return out
+
+
+def _save_line_split(cur, item_id, split):
+    """Replace a line's lid split. None (or a single lid) clears it."""
+    cur.execute("DELETE FROM print_order_item_lids WHERE item_id=%s", (item_id,))
+    for lid_id, _name, qty in split or ():
+        cur.execute(
+            "INSERT INTO print_order_item_lids (item_id, lid_product_id, quantity) VALUES (%s,%s,%s)",
+            (item_id, lid_id, qty),
+        )
+
+
+def price_line(cur, product_id, lid_product_id, quantity, cup_color=None, split=None):
     """What one line costs: the print tier for its quantity, plus its lid.
 
     Worked out here rather than sent from the form - the price list is the
     only place a price should come from, and a number typed into a browser
-    is not the price list."""
+    is not the price list. A Double Wall cup in Blue or Orange is priced as
+    the Double Wall BLUE cup of the same size. With a lid split the print
+    price still comes from the whole line's quantity (it is one print run),
+    and each lid is priced for its own share; the result is the average per
+    cup, so quantity x price stays the line's total."""
     total = 0.0
+    product_id = _priced_product_id(cur, product_id, cup_color)
     if product_id:
         cur.execute(
             "SELECT print_only_1k, print_only_sub1k FROM print_product_prices WHERE product_id=%s",
@@ -4942,14 +5046,17 @@ def price_line(cur, product_id, lid_product_id, quantity):
             if tier is None:
                 tier = row["print_only_sub1k"] if row["print_only_1k"] is None else row["print_only_1k"]
             total += float(tier or 0)
-    if lid_product_id:
-        cur.execute(
-            "SELECT retail, wholesale FROM print_product_prices WHERE product_id=%s",
-            (lid_product_id,),
-        )
+    def lid_price(lid_id):
+        cur.execute("SELECT retail, wholesale FROM print_product_prices WHERE product_id=%s", (lid_id,))
         row = cur.fetchone()
-        if row:
-            total += float(row["wholesale"] if row["wholesale"] is not None else (row["retail"] or 0))
+        if not row:
+            return 0.0
+        return float(row["wholesale"] if row["wholesale"] is not None else (row["retail"] or 0))
+
+    if split and quantity > 0:
+        total += sum(lid_price(lid_id) * qty for lid_id, _name, qty in split) / quantity
+    elif lid_product_id:
+        total += lid_price(lid_product_id)
     return round(total, 2)
 
 
@@ -5000,6 +5107,10 @@ def api_print_order_create():
 
     db = get_db()
     cur = db.cursor()
+    try:
+        splits = [_line_split(cur, i, int(i.get("quantity") or 0)) for i in items]
+    except ValueError as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 400
     people = print_order_people(cur)
     try:
         placed_by = _checked_person(people, data.get("placed_by"))
@@ -5032,26 +5143,33 @@ def api_print_order_create():
     )
     order_id = cur.fetchone()["id"]
 
-    for i in items:
+    for i, split in zip(items, splits):
         quantity = int(i.get("quantity") or 0)
         product_id = i.get("product_id") or None
         lid_product_id = i.get("lid_product_id") or None
-        unit = price_line(cur, product_id, lid_product_id, quantity)
+        lid_text = (i.get("lid") or "").strip() or None
+        if split:
+            # the line's own lid columns hold the first lid, so anything that
+            # only knows about one lid still shows something sensible
+            lid_product_id, lid_text = split[0][0], split[0][1]
+        unit = price_line(cur, product_id, lid_product_id, quantity, i.get("cup_color"), split)
         cur.execute(
             """INSERT INTO print_order_items
                  (order_id, product_id, lid_product_id, item_text, lid_text,
                   ink_color, cup_color, quantity, unit_price, status)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
             (
                 order_id, product_id, lid_product_id,
                 (i.get("label") or "").strip(),
-                (i.get("lid") or "").strip() or None,
+                lid_text,
                 (i.get("ink") or "").strip() or None,
                 (i.get("cup_color") or "").strip() or None,
                 quantity, unit,
                 i["status"] if i.get("status") in PRINT_STATUSES else "not_started",
             ),
         )
+        if split:
+            _save_line_split(cur, cur.fetchone()["id"], split)
 
     record_audit(
         cur, "Created draft print order" if data.get("is_draft") else "Created print order", client_name,
@@ -5155,6 +5273,13 @@ def api_print_order_edit(order_id):
     current_order = cur.fetchone()
     if current_order is None:
         return jsonify({"status": "error", "message": "That order no longer exists."}), 404
+    try:
+        splits = [
+            _line_split(cur, i, max(int(i.get("quantity") or 0), 0)) if i.get("product_id") else None
+            for i in items
+        ]
+    except ValueError as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 400
     people = print_order_people(cur)
     try:
         placed_by = (_checked_person(people, data["placed_by"], current_order["placed_by"])
@@ -5169,11 +5294,18 @@ def api_print_order_edit(order_id):
         return jsonify({"status": "error", "message": "Pick who placed this order."}), 400
 
     cur.execute(
-        """SELECT id, product_id, lid_product_id, quantity, qty_delivered, status
+        """SELECT id, product_id, lid_product_id, quantity, qty_delivered, status, cup_color
            FROM print_order_items WHERE order_id=%s""",
         (order_id,),
     )
     existing = {r["id"]: dict(r) for r in cur.fetchall()}
+    cur.execute(
+        "SELECT item_id, lid_product_id, quantity FROM print_order_item_lids WHERE item_id = ANY(%s) ORDER BY id",
+        (list(existing),),
+    )
+    old_splits = {}
+    for r in cur.fetchall():
+        old_splits.setdefault(r["item_id"], []).append((r["lid_product_id"], r["quantity"]))
     for i in items:
         if i.get("id") and int(i["id"]) not in existing:
             return jsonify({"status": "error", "message": "A cup line on this order changed - reopen it and try again."}), 409
@@ -5202,7 +5334,7 @@ def api_print_order_edit(order_id):
     )
 
     kept = set()
-    for i in items:
+    for i, split in zip(items, splits):
         quantity = max(int(i.get("quantity") or 0), 0)
         ink = (i.get("ink") or "").strip() or None
         cup_color = (i.get("cup_color") or "").strip() or None
@@ -5218,32 +5350,48 @@ def api_print_order_edit(order_id):
                 fields["item_text"] = (i.get("label") or "").strip() or None
                 fields["lid_product_id"] = i.get("lid_product_id") or None
                 fields["lid_text"] = (i.get("lid") or "").strip() or None
+                if split:
+                    fields["lid_product_id"], fields["lid_text"] = split[0][0], split[0][1]
             if old["qty_delivered"] > quantity:
                 fields["qty_delivered"] = quantity
                 if old["status"] != "cancelled":
                     fields["status"] = "done" if quantity else "not_started"
             product_id = fields.get("product_id", old["product_id"])
             lid_product_id = fields.get("lid_product_id", old["lid_product_id"])
-            if (product_id, lid_product_id, quantity) != (old["product_id"], old["lid_product_id"], old["quantity"]):
-                fields["unit_price"] = price_line(cur, product_id, lid_product_id, quantity)
+            # a colour change only reprices when it changes which prices apply
+            # (Blue/Orange Double Wall), so a hand-set price survives a note edit
+            new_sig = tuple((lid_id, q) for lid_id, _n, q in split) if split else None
+            old_sig = tuple(old_splits.get(item_id, ())) or None
+            if (_priced_product_id(cur, product_id, cup_color), lid_product_id, quantity, new_sig) != (
+                _priced_product_id(cur, old["product_id"], old["cup_color"]),
+                old["lid_product_id"], old["quantity"], old_sig,
+            ):
+                fields["unit_price"] = price_line(cur, product_id, lid_product_id, quantity, cup_color, split)
             sets = ", ".join(f"{k}=%s" for k in fields)
             cur.execute(f"UPDATE print_order_items SET {sets} WHERE id=%s", (*fields.values(), item_id))
+            if split or item_id in old_splits:
+                _save_line_split(cur, item_id, split)
         else:
             product_id = i.get("product_id") or None
             lid_product_id = i.get("lid_product_id") or None
+            lid_text = (i.get("lid") or "").strip() or None
+            if split:
+                lid_product_id, lid_text = split[0][0], split[0][1]
             cur.execute(
                 """INSERT INTO print_order_items
                      (order_id, product_id, lid_product_id, item_text, lid_text,
                       ink_color, cup_color, quantity, unit_price, status)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'not_started')""",
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'not_started') RETURNING id""",
                 (
                     order_id, product_id, lid_product_id,
                     (i.get("label") or "").strip(),
-                    (i.get("lid") or "").strip() or None,
+                    lid_text,
                     ink, cup_color, quantity,
-                    price_line(cur, product_id, lid_product_id, quantity),
+                    price_line(cur, product_id, lid_product_id, quantity, cup_color, split),
                 ),
             )
+            if split:
+                _save_line_split(cur, cur.fetchone()["id"], split)
 
     removed = [item_id for item_id in existing if item_id not in kept]
     if removed:
@@ -5371,18 +5519,36 @@ def api_print_item_update(item_id):
     if not fields:
         return jsonify({"status": "ok"})
 
+    cur.execute(
+        "SELECT lid_product_id, quantity FROM print_order_item_lids WHERE item_id=%s ORDER BY id",
+        (item_id,),
+    )
+    line_split = [(r["lid_product_id"], None, r["quantity"]) for r in cur.fetchall()]
+    if line_split and {"lid_product_id", "quantity"} & set(fields):
+        return jsonify({
+            "status": "error",
+            "message": "This line splits its lids between cups - change the lids or quantity with Edit on the order.",
+        }), 400
+
     # the price follows the cup, the lid and the quantity - crossing the
     # 1,000 line changes the tier, so a quantity edit reprices too
-    if {"product_id", "lid_product_id", "quantity"} & set(fields):
+    if {"product_id", "lid_product_id", "quantity", "cup_color"} & set(fields):
         cur.execute(
-            "SELECT product_id, lid_product_id, quantity FROM print_order_items WHERE id=%s",
+            "SELECT product_id, lid_product_id, quantity, cup_color FROM print_order_items WHERE id=%s",
             (item_id,),
         )
-        current = dict(cur.fetchone())
+        before = dict(cur.fetchone())
+        current = dict(before)
         current.update({k: v for k, v in fields.items() if k in current})
-        fields["unit_price"] = price_line(
-            cur, current["product_id"], current["lid_product_id"], current["quantity"]
-        )
+        # a colour change alone reprices only when it switches the price
+        # source (Blue/Orange Double Wall); otherwise a hand-set price stays
+        colour_only = set(fields) & {"product_id", "lid_product_id", "quantity", "cup_color"} == {"cup_color"}
+        if not colour_only or _priced_product_id(cur, current["product_id"], current["cup_color"]) != \
+                _priced_product_id(cur, before["product_id"], before["cup_color"]):
+            fields["unit_price"] = price_line(
+                cur, current["product_id"], current["lid_product_id"], current["quantity"], current["cup_color"],
+                line_split or None,
+            )
 
     sets = ", ".join(f"{k}=%s" for k in fields)
     cur.execute(f"UPDATE print_order_items SET {sets} WHERE id=%s", (*fields.values(), item_id))
@@ -5435,8 +5601,12 @@ LID_RULES = {
 # printed with. Double Wall is the one that does; everything else is a
 # single colour and gets no picker.
 CUP_COLORS = {
-    "Double Wall": ["White", "Black", "Kraft (Brown)", "Red", "Grey", "Green", "Blue"],
+    "Double Wall": ["White", "Black", "Kraft (Brown)", "Red", "Grey", "Green", "Blue", "Orange"],
 }
+# Blue and Orange Double Wall are priced from the Double Wall BLUE rows of the
+# price list (that family is not offered as a cup on the order form).
+DOUBLE_WALL_BLUE_FAMILY = "Double Wall BLUE"
+DOUBLE_WALL_BLUE_PRICED = ("Blue", "Orange")
 
 
 # the 8oz Double Wall is the exception: 80mm, and hard lids only
@@ -5523,7 +5693,15 @@ def api_print_catalogue():
         if options:
             colors[str(cup["id"])] = options
 
-    return jsonify({"cups": cups, "lids": lids, "fits": fits, "colors": colors,
+    # which product's prices a Double Wall cup uses for a colour that is
+    # priced as something else: {cup id: {colour: product id}}
+    price_as = {}
+    blue_by_size = {c["size"]: c["id"] for c in cups if c["family"] == DOUBLE_WALL_BLUE_FAMILY}
+    for cup in cups:
+        if cup["family"] == "Double Wall" and cup["size"] in blue_by_size:
+            price_as[str(cup["id"])] = {col: blue_by_size[cup["size"]] for col in DOUBLE_WALL_BLUE_PRICED}
+
+    return jsonify({"cups": cups, "lids": lids, "fits": fits, "colors": colors, "price_as": price_as,
                     "usage": usage, "shows_cost": show_cost, "fees": print_fees(cur)})
 
 
