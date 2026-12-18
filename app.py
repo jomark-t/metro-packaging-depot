@@ -5005,6 +5005,8 @@ def api_print_order_create():
         placed_by = _checked_person(people, data.get("placed_by"))
     except ValueError as exc:
         return jsonify({"status": "error", "message": str(exc)}), 400
+    if not placed_by:
+        return jsonify({"status": "error", "message": "Pick who placed this order."}), 400
     # an unknown name creates the client rather than blocking the order -
     # the contact details get filled in from the client drawer afterwards
     cur.execute("SELECT id FROM print_clients WHERE LOWER(name)=LOWER(%s)", (client_name,))
@@ -5149,7 +5151,7 @@ def api_print_order_edit(order_id):
 
     db = get_db()
     cur = db.cursor()
-    cur.execute("SELECT id, placed_by FROM print_orders WHERE id=%s", (order_id,))
+    cur.execute("SELECT id, placed_by, is_draft FROM print_orders WHERE id=%s", (order_id,))
     current_order = cur.fetchone()
     if current_order is None:
         return jsonify({"status": "error", "message": "That order no longer exists."}), 404
@@ -5159,6 +5161,12 @@ def api_print_order_edit(order_id):
                      if "placed_by" in data else current_order["placed_by"])
     except ValueError as exc:
         return jsonify({"status": "error", "message": str(exc)}), 400
+    # Required, but an old finished order that never had anyone recorded can
+    # still be edited without inventing a name for it: the rule bites on new
+    # orders, drafts, and any order that already names someone (so it can be
+    # changed but not blanked).
+    if not placed_by and (current_order["placed_by"] or current_order["is_draft"]):
+        return jsonify({"status": "error", "message": "Pick who placed this order."}), 400
 
     cur.execute(
         """SELECT id, product_id, lid_product_id, quantity, qty_delivered, status

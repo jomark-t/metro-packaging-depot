@@ -235,6 +235,8 @@
     background-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="%237a80a0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>');
     background-repeat: no-repeat; background-position: right .4rem center; background-size: 9px;
   }
+  /* a flag shown as plain text - the same pill, but not a control */
+  .cps-select.cps-static { display: inline-block; cursor: default; background-image: none; padding-right: .55rem; }
   .cps-sel-logo.v-yes { background-color: #1e3a8a; color: #fff; }
   .cps-sel-logo.v-no { background-color: #f3f4f6; color: #4b5563; }
   .cps-sel-paid.v-yes { background-color: #e4f9ee; color: #067a48; }
@@ -245,7 +247,7 @@
   .cps-sel-person { max-width: 7.5rem; text-overflow: ellipsis; }
   .cps-sel-person.v-no { background-color: #f3f4f6; color: #9ca3af; }
   .cps-sel-person.v-yes { background-color: #eef0fc; color: #15268f; }
-  .cps-remarks { font-size: 11px; font-style: italic; color: #6b7280; cursor: text; display: block; max-width: 12rem; }
+  .cps-remarks { font-size: 11px; font-style: italic; color: #6b7280; display: block; max-width: 12rem; }
   .cps-remarks.is-empty { color: #b0b5c9; }
   /* an order that isn't fully done yet (not started, ongoing or partial),
      flagged on the one cell that spans its lines rather than every row -
@@ -2224,7 +2226,7 @@
       </div>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-5">
         <label class="text-sm">
-          <span class="text-xs text-gray-500 block mb-1">Placed by <span class="text-gray-400">(who took the order)</span></span>
+          <span class="text-xs text-gray-500 block mb-1">Placed by <span class="text-gray-400">(who took the order)</span> <span class="text-red-500">*</span></span>
           <select id="poPlacedBy" class="w-full border border-gray-300 rounded-lg px-2 py-1.5 bg-white"></select>
         </label>
       </div>

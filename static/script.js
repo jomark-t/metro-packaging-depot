@@ -5868,44 +5868,42 @@ function cupStatusSelect(orderId, itemId, current) {
 
 function cupRemarksHTML(o) {
   const has = !!o.remarks;
-  return `<span class="cps-remarks${has ? "" : " is-empty"}" data-remarks="${o.id}" tabindex="0" role="button">${
-    has ? escapeHtml(o.remarks) : "add a note"
-  }</span>`;
+  return `<span class="cps-remarks${has ? "" : " is-empty"}">${has ? escapeHtml(o.remarks) : "—"}</span>`;
 }
 
-// Item, lid, quantity and colour reuse the Board's own click-to-edit
-// cells verbatim (same .print-edit markup and data-* attributes), so the
-// same wireEditCell/beginPrintCellEdit/beginProductPick machinery drives
-// them - no separate editing system to keep in sync with the real one.
+// The lines in this table are read-only: cup, colour, lid, quantity, ink,
+// the logo flag and the note are plain text. Changing any of them goes
+// through the Edit button (the order form), so nothing gets altered by an
+// accidental click. Only the status dropdown stays live - that is the
+// day-to-day "this line is printing / done" action, not an edit.
 function cupItemCellHTML(i) {
   // Most cups have no fixed colour list - only Double Wall does - so the
-  // extra picker only shows up where it means something, same rule the
-  // Board's own line rendering uses.
-  const colourHTML = printCupColours(i.product_id).length
-    ? `<span class="print-cup-sep">·</span><span class="print-edit print-cup-colour" tabindex="0" role="button"
-             data-item="${i.id}" data-field="cup_color" data-cup="${i.product_id || ""}"
-             data-value="${escapeHtml(i.cup_color || "")}"
-             title="Colour of the cup itself">${escapeHtml(i.cup_color || "— colour")}</span>`
+  // colour only shows up where it means something, same rule the order
+  // form uses.
+  const colourHTML = printCupColours(i.product_id).length && i.cup_color
+    ? `<span class="print-cup-sep">·</span><span class="print-cup-colour">${escapeHtml(i.cup_color)}</span>`
     : "";
-  return `<td><span class="print-edit font-medium text-gray-900 whitespace-nowrap" tabindex="0" role="button"
-              data-item="${i.id}" data-field="product_id" data-value="${i.product_id || ""}"
-              title="Click to change the cup">${escapeHtml(i.label || "")}</span>${colourHTML}</td>`;
+  return `<td><span class="font-medium text-gray-900 whitespace-nowrap">${escapeHtml(i.label || "")}</span>${colourHTML}</td>`;
 }
 function cupLidCellHTML(i) {
-  return `<td><span class="print-edit text-gray-500 whitespace-nowrap" tabindex="0" role="button"
-              data-item="${i.id}" data-field="lid_product_id" data-value="${i.lid_product_id || ""}" data-cup="${i.product_id || ""}"
-              title="Click to change the lid">${escapeHtml(i.lid_label && i.lid_label !== "—" ? i.lid_label : "—")}</span></td>`;
+  return `<td><span class="text-gray-500 whitespace-nowrap">${escapeHtml(i.lid_label && i.lid_label !== "—" ? i.lid_label : "—")}</span></td>`;
 }
 function cupQtyCellHTML(i) {
-  return `<td class="text-right whitespace-nowrap"><span class="print-edit" tabindex="0" role="button"
-              data-item="${i.id}" data-field="quantity" title="Click to edit"
-              >${Number(i.quantity).toLocaleString("en-PH")}</span></td>`;
+  return `<td class="text-right whitespace-nowrap">${Number(i.quantity).toLocaleString("en-PH")}</td>`;
 }
 // "Color" on the sheet this replaced is the print colour, not the cup's
 // own shell colour (cup_color, which only Double Wall has and is rarely
-// set) - inkChip() is the Board's own chip for exactly that field.
+// set) - the same chip the Board uses for exactly that field, minus the
+// click-to-edit behaviour.
 function cupInkCellHTML(i) {
-  return `<td class="whitespace-nowrap">${inkChip(i)}</td>`;
+  const ink = i.ink_color || "";
+  const bg = ink ? inkColor(ink) : "transparent";
+  const fg = ink ? inkTextColor(bg) : "#9ca3af";
+  return `<td class="whitespace-nowrap"><span class="print-ink-chip${ink ? "" : " is-empty"}" style="background:${bg};color:${fg}">${escapeHtml(ink || "—")}</span></td>`;
+}
+function cupLogoCellHTML(o) {
+  const yes = !!o.needs_new_frame;
+  return `<span class="cps-select cps-static cps-sel-logo ${yes ? "v-yes" : "v-no"}">${yes ? "Yes" : "No"}</span>`;
 }
 
 function cupPrintsRowsHTML(list) {
@@ -5942,7 +5940,7 @@ function cupPrintsRowsHTML(list) {
       if (first) cells.push(`<td rowspan="${o.items.length}" class="font-semibold text-[13px] whitespace-nowrap">${escapeHtml(o.client_name)}${o.is_discounted ? ` <span class="disc-badge" title="Discounted client - has special prices under Discounts">% Disc</span>` : ""}${badges ? ` ${badges}` : ""}</td>`);
       cells.push(cupItemCellHTML(i));
       cells.push(cupLidCellHTML(i));
-      if (first) cells.push(`<td rowspan="${o.items.length}">${cupYesNoSelect("logo", o.id, o.needs_new_frame)}</td>`);
+      if (first) cells.push(`<td rowspan="${o.items.length}">${cupLogoCellHTML(o)}</td>`);
       cells.push(cupQtyCellHTML(i));
       cells.push(cupInkCellHTML(i));
       cells.push(`<td>${cupStatusSelect(o.id, i.id, i.status)}</td>`);
@@ -5983,11 +5981,6 @@ function renderCupPrints() {
 function wireCupPrints() {
   const body = document.getElementById("cupPrintsBody");
 
-  // cup, lid, quantity and colour - the Board's own editors, scoped to
-  // this table so they don't get wired a second time when the Board
-  // re-renders while these rows are still on screen
-  body.querySelectorAll(".print-edit").forEach(wireEditCell);
-
   body.querySelectorAll(".cps-menu-btn").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -6024,40 +6017,6 @@ function wireCupPrints() {
     });
   });
 
-  body.querySelectorAll("[data-remarks]").forEach((span) => {
-    function edit() {
-      const order = cupPrintsOrders.find((o) => String(o.id) === span.dataset.remarks);
-      const input = document.createElement("input");
-      input.className = "print-cell-input w-full text-[11px]";
-      input.value = (order && order.remarks) || "";
-      span.replaceWith(input);
-      input.focus();
-      input.select();
-      let committed = false;
-      async function commit() {
-        if (committed) return;
-        committed = true;
-        const val = input.value.trim();
-        if (val !== ((order && order.remarks) || "")) {
-          try {
-            await postJSON(`/api/print/orders/${order.id}`, { remarks: val });
-            await reloadCupPrintsSamePage();
-            return;
-          } catch (err) {
-            alert(err.message || "Could not save that note.");
-          }
-        }
-        renderCupPrints();
-      }
-      input.addEventListener("blur", commit);
-      input.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") input.blur();
-        if (e.key === "Escape") { committed = true; renderCupPrints(); }
-      });
-    }
-    span.addEventListener("click", edit);
-    span.addEventListener("keydown", (e) => { if (e.key === "Enter") edit(); });
-  });
 }
 
 if (document.getElementById("cupPrintsSearch")) {
@@ -6721,21 +6680,21 @@ function poItemRow(item) {
       options.map((l) => `<option value="${l.id}">${escapeHtml(l.family)}</option>`).join("");
   };
 
-  // Most cups don't have a fixed colour list - only Double Wall does - so
-  // for everything else this falls back to free text rather than hiding
-  // colour away until someone edits the card after the order is saved.
+  // Only Double Wall cups have a colour list, so only they show a colour
+  // field. Other cups hide it (and drop anything typed); an existing line
+  // that already has a colour still shows it below, so nothing is lost.
   const colourSel = tr.querySelector(".po-cup-colour");
   const colourText = tr.querySelector(".po-cup-colour-text");
   const fillColours = () => {
     const options = printCupColours(cupSel.value);
     const hasList = options.length > 0;
     colourSel.classList.toggle("hidden", !hasList);
-    colourText.classList.toggle("hidden", hasList || !cupSel.value);
+    colourText.classList.add("hidden");
     colourSel.innerHTML =
       `<option value="">Cup colour…</option>` +
       options.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("");
-    if (hasList) colourText.value = "";
-    else colourSel.value = "";
+    colourText.value = "";
+    if (!hasList) colourSel.value = "";
   };
 
   cupSel.addEventListener("change", () => {
@@ -6874,6 +6833,19 @@ async function savePrintOrder({ draft } = {}) {
 
   const editing = poEditing;
   const asDraft = draft === undefined ? !!(editing && editing.is_draft) : draft;
+
+  // Who took the order is required - new orders, drafts, and any order that
+  // already names someone. (An old finished order that never had a name can
+  // still be edited without one; the server applies the same rule.)
+  const placedSel = document.getElementById("poPlacedBy");
+  placedSel.classList.remove("po-invalid");
+  const placedRequired = !editing || !!editing.placed_by || !!editing.is_draft;
+  if (placedRequired && !placedSel.value) {
+    placedSel.classList.add("po-invalid");
+    placedSel.focus();
+    alert("Pick who placed this order.");
+    return;
+  }
 
   // A draft can be saved half-filled; a finalized order needs its cups, the
   // print colour and a quantity on every line (the lid stays optional).
