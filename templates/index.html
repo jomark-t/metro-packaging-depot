@@ -855,7 +855,7 @@
         <ul class="list-disc pl-5 mt-3 space-y-1.5 leading-relaxed">
           <li><strong class="text-black">Store hours:</strong> Mon–Sat 8:00 AM–8:00 PM, Sun 8:00 AM–5:00 PM.</li>
           <li><strong class="text-black">Sales shifts:</strong> Opening 8:00 AM–5:00 PM, Closing 11:00 AM–8:00 PM.</li>
-          <li><strong class="text-black">Managers</strong> — fixed Monday–Saturday, Sunday off. Alternate a full week on Opening then a full week on Closing (continuing seamlessly across month boundaries), covering one of the two slots those days. Two or more managers are staggered so they never both open the same week. Paid a fixed monthly salary rather than a daily rate — see Payroll notes below.</li>
+          <li><strong class="text-black">Managers</strong> — fixed Monday–Friday, Sunday off, and only two Saturdays a month (the 2nd and 4th; a holiday on a Saturday is still worked) from January 10, 2027 - before that, every Saturday. Alternate a full week on Opening then a full week on Closing (continuing seamlessly across month boundaries), covering one of the two slots those days. Two or more managers are staggered so they never both open the same week. Paid a fixed monthly salary rather than a daily rate — see Payroll notes below.</li>
           <li><strong class="text-black">Sales staff</strong> — work to their monthly target (21 days each for Jem and Von), filling whichever Opening/Closing slots the manager and part-timers aren't already covering. Anyone without a target set is treated as full-time Mon–Sat.</li>
           <li><strong class="text-black">Part-time sales</strong> — permanent Wed 8AM–5PM (Opening), Fri 8AM–12NN assist, plus a share of the Sundays. A single part-timer works most Sundays but always keeps at least 2 a month to rest; several take turns instead.</li>
           <li><strong class="text-black">Sundays</strong> are capped at 2 people total on Opening (8AM–5PM); managers don't work regular Sundays.</li>
@@ -2513,6 +2513,11 @@
       <span class="text-xs text-gray-500 uppercase tracking-wide font-mono">Total salary this cutoff</span>
       <span id="payrollTotalNet" class="text-2xl font-semibold text-brand-blue"></span>
     </div>
+    <label id="payrollXmasToggle" class="hidden ml-3 mb-4 inline-flex items-center gap-2 align-top bg-white border border-gray-200 rounded-xl px-4 py-4 shadow-sm text-sm cursor-pointer select-none"
+           title="Adds a Christmas bonus column to this payroll">
+      <input id="payrollXmasInput" type="checkbox" class="rounded border-gray-300 text-brand-blue focus:ring-brand-blue" />
+      <span>Christmas bonus</span>
+    </label>
 
     <div class="bg-white border border-gray-200 rounded-xl overflow-auto shadow-sm mb-4">
       <table id="payrollTable" class="w-full min-w-[1200px] border-collapse">

@@ -413,6 +413,19 @@ function renderTable(days, staff) {
 async function generateSchedule() {
   if (!IS_SUPERUSER) return;
   const monthName = MONTH_NAMES[parseInt(monthSelect.value, 10) - 1];
+  // A month that has already ended is history: payroll and the 13th month read
+  // it. Generating it again throws the saved days away, so say so plainly (this
+  // is how a January 2026 generation replaced the year-end one by mistake).
+  const now = new Date();
+  const picked = Number(yearSelect.value) * 12 + (Number(monthSelect.value) - 1);
+  if (picked < now.getFullYear() * 12 + now.getMonth()) {
+    const sure = window.confirm(
+      `${monthName} ${yearSelect.value} is already over.\n\n` +
+        "Generating it again deletes the saved days for that month - payroll and the 13th month use them. " +
+        "Did you mean a later month or year? Press OK only if you really want to replace this past month."
+    );
+    if (!sure) return;
+  }
   const confirmed = window.confirm(
     `Regenerate the schedule for ${monthName} ${yearSelect.value}?\n\n` +
       "This replaces the entire saved schedule for that month, including any manual reassignments (Paid Time Off, edited shifts, etc.) - they'll be lost."
@@ -1154,6 +1167,7 @@ async function loadMyPay() {
   if (p.holiday_pay) lines.push(["Holiday pay", formatMoney(p.holiday_pay), false]);
   if (p.has_bonus) lines.push(["Cup bonus", formatMoney(p.bonus), false]);
   if (p.manual_bonus) lines.push(["Bonus", formatMoney(p.manual_bonus), false]);
+  if (p.christmas_bonus) lines.push(["Christmas bonus", formatMoney(p.christmas_bonus), false]);
   if (p.thirteenth_month) lines.push(["13th month pay", formatMoney(p.thirteenth_month), false]);
   if (p.ot_hours) lines.push([`Overtime (${p.ot_hours} h × ${formatMoney(data.ot_rate)})`, formatMoney(p.ot_pay), false]);
   (p.ot_entries || []).forEach((e) =>
@@ -1827,7 +1841,24 @@ async function loadPayroll() {
   cupRates = data.cup_rates || {};
   renderCupSettingsSummary(data);
   renderCupCounts(data.cup_counts, data.cup_operators, data.cup_daily_quota);
-  renderPayrollTable(data.staff, !!data.thirteenth_month_applies);
+  // The Christmas bonus column shows when it is ticked (remembered per payroll
+  // date) or when anyone already has one saved - it is never hidden over money.
+  const xmasSaved = data.staff.some((p) => Number(p.christmas_bonus) > 0);
+  const xmasKey = `payroll.xmas.${data.pay_date}`;
+  const xmasOn = xmasSaved || localStorage.getItem(xmasKey) === "1";
+  const xmasToggle = document.getElementById("payrollXmasToggle");
+  const xmasInput = document.getElementById("payrollXmasInput");
+  if (xmasToggle) {
+    xmasToggle.classList.toggle("hidden", !IS_SUPERUSER);
+    xmasToggle.classList.toggle("inline-flex", IS_SUPERUSER);
+    xmasInput.checked = xmasOn;
+    xmasInput.disabled = xmasSaved;   // clear the amounts first to hide it
+    xmasToggle.title = xmasSaved
+      ? "Some Christmas bonuses are saved on this payroll - set them to 0 to hide the column"
+      : "Adds a Christmas bonus column to this payroll";
+    xmasInput.dataset.key = xmasKey;
+  }
+  renderPayrollTable(data.staff, !!data.thirteenth_month_applies, xmasOn);
   renderCupBonus(data);
   refreshCreditedState();
 }
@@ -2713,6 +2744,7 @@ function computeRowTotals(row) {
   refreshPayCells(row);
   const otHours = parseFloat(row.querySelector(".ot-hours-input").value) || 0;
   const manualBonus = parseFloat(row.querySelector(".manual-bonus-input").value) || 0;
+  const christmas = parseFloat(row.querySelector(".christmas-input")?.value) || 0;
   const thirteenth = parseFloat(row.querySelector(".thirteenth-input")?.value) || 0;
   const sss = parseFloat(row.querySelector(".sss-input").value) || 0;
   const pagibig = parseFloat(row.querySelector(".pagibig-input").value) || 0;
@@ -2732,7 +2764,7 @@ function computeRowTotals(row) {
   const basePay = parseFloat(row.dataset.basePay) || 0;
   const holidayPay = parseFloat(row.dataset.holidayPay) || 0;
   const bonus = parseFloat(row.dataset.bonus) || 0;
-  const netPay = basePay + holidayPay + otPay + bonus + manualBonus + thirteenth - totalDeductions;
+  const netPay = basePay + holidayPay + otPay + bonus + manualBonus + christmas + thirteenth - totalDeductions;
 
   row.querySelector(".ot-pay-cell").textContent = formatMoney(otPay);
   row.querySelector(".undertime-pay-cell").textContent = formatMoney(undertimeDed);
@@ -2755,7 +2787,7 @@ function computeRowTotals(row) {
 
 function computeGrandTotals() {
   const totals = {
-    days: 0, base: 0, holiday: 0, bonus: 0, manualBonus: 0, thirteenth: 0, otHours: 0, otPay: 0,
+    days: 0, base: 0, holiday: 0, bonus: 0, manualBonus: 0, christmas: 0, thirteenth: 0, otHours: 0, otPay: 0,
     undertimeHours: 0, undertimeDed: 0,
     sss: 0, pagibig: 0, philhealth: 0, hmo: 0, errorDed: 0, cashAdvance: 0, absenceDed: 0, ded: 0, net: 0,
   };
@@ -2765,6 +2797,7 @@ function computeGrandTotals() {
     const holiday = parseFloat(row.dataset.holidayPay) || 0;
     const bonus = parseFloat(row.dataset.bonus) || 0;
     const manualBonus = parseFloat(row.querySelector(".manual-bonus-input").value) || 0;
+    const christmas = parseFloat(row.querySelector(".christmas-input")?.value) || 0;
     const thirteenth = parseFloat(row.querySelector(".thirteenth-input")?.value) || 0;
     const otHours = parseFloat(row.querySelector(".ot-hours-input").value) || 0;
     const sss = parseFloat(row.querySelector(".sss-input").value) || 0;
@@ -2779,13 +2812,14 @@ function computeGrandTotals() {
     const undertimeDed = undertimeHours * (parseFloat(row.dataset.undertimeRate) || 0);
     const ded =
       sss + pagibig + philhealth + hmo + errorDed + cashAdvance + absenceDed + undertimeDed;
-    const net = base + holiday + otPay + bonus + manualBonus + thirteenth - ded;
+    const net = base + holiday + otPay + bonus + manualBonus + christmas + thirteenth - ded;
 
     totals.days += parseFloat(row.dataset.days) || 0;
     totals.base += base;
     totals.holiday += holiday;
     totals.bonus += bonus;
     totals.manualBonus += manualBonus;
+    totals.christmas += christmas;
     totals.thirteenth += thirteenth;
     totals.otHours += otHours;
     totals.otPay += otPay;
@@ -2811,6 +2845,8 @@ function computeGrandTotals() {
   foot.querySelector(".totals-holiday").textContent = formatMoney(totals.holiday);
   foot.querySelector(".totals-bonus").textContent = formatMoney(totals.bonus);
   foot.querySelector(".totals-manual-bonus").textContent = formatMoney(totals.manualBonus);
+  const footXmas = foot.querySelector(".totals-christmas");
+  if (footXmas) footXmas.textContent = formatMoney(totals.christmas);
   const foot13 = foot.querySelector(".totals-thirteenth");
   if (foot13) foot13.textContent = formatMoney(totals.thirteenth);
   foot.querySelector(".totals-ot-hours").textContent = totals.otHours;
@@ -2839,6 +2875,7 @@ function renderPayrollFooter() {
       <td class="px-3 py-3 totals-holiday whitespace-nowrap"></td>
       <td class="px-3 py-3 totals-bonus whitespace-nowrap"></td>
       <td class="px-3 py-3 totals-manual-bonus whitespace-nowrap"></td>
+      ${payrollHasXmas ? `<td class="px-3 py-3 totals-christmas whitespace-nowrap"></td>` : ""}
       ${payrollHas13th ? `<td class="px-3 py-3 totals-thirteenth whitespace-nowrap"></td>` : ""}
       <td class="px-3 py-3 totals-ot-hours"></td>
       <td class="px-3 py-3 totals-ot-pay whitespace-nowrap"></td>
@@ -2931,11 +2968,14 @@ document.addEventListener("keydown", (e) => {
 });
 
 let payrollHas13th = false;
+let payrollHasXmas = false;
 
-function renderPayrollTable(staffList, has13th = false) {
+function renderPayrollTable(staffList, has13th = false, hasXmas = false) {
   payrollHas13th = has13th;
+  payrollHasXmas = hasXmas;
   const headers = [
     "Name", "Net Pay", "Role", "Days", "Base Pay", "Holiday Pay", "Cup Bonus", "Bonus",
+    ...(hasXmas ? ["Christmas Bonus"] : []),
     ...(has13th ? ["13th Month"] : []),
     `OT Hrs`, `OT Pay (×₱${currentOtRate})`, "Undertime Hrs", "Undertime Ded.",
     "SSS", "Pag-IBIG", "PhilHealth", "HMO", "Printing Errors",
@@ -3012,6 +3052,9 @@ function renderPayrollTable(staffList, has13th = false) {
     // discretionary bonus - hand-entered, available to everyone (unlike
     // the cup bonus above, which only machine operators earn)
     tr.appendChild(inputCell("manual-bonus-input", p.manual_bonus));
+
+    // Christmas bonus - only when ticked above the table (or already saved)
+    if (hasXmas) tr.appendChild(inputCell("christmas-input", p.christmas_bonus));
 
     // 13th month pay (December 10th payroll): what the year's schedule works
     // out to, editable - set it to 0 for someone who doesn't get it
@@ -3315,6 +3358,7 @@ let payEditOriginal = null;
 const PAY_EDIT_FIELDS = [
   // [row input class, label, unit, group]
   ["manual-bonus-input", "Bonus", "₱", "Pay"],
+  ["christmas-input", "Christmas bonus", "₱", "Pay"],
   ["thirteenth-input", "13th month pay", "₱", "Pay"],
   ["undertime-hours-input", "Undertime", "hrs", "Time"],
   ["sss-input", "SSS", "₱", "Deductions"],
@@ -3338,6 +3382,9 @@ function payrollRowPayload(tr) {
     cash_advance: tr.querySelector(".cash-advance-input").value,
     manual_bonus: tr.querySelector(".manual-bonus-input").value,
     thirteenth_month: tr.querySelector(".thirteenth-input")?.value ?? "",
+    // only sent when the column is showing, so a payroll without it never
+    // touches a saved Christmas bonus
+    ...(tr.querySelector(".christmas-input") ? { christmas_bonus: tr.querySelector(".christmas-input").value } : {}),
   };
 }
 
@@ -13832,4 +13879,15 @@ if (quickAddMenu && quickAddBtn && quickAddFab) {
   });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeQuickAdd(); });
   window.addEventListener("resize", closeQuickAdd);
+}
+
+
+// Christmas bonus tick: shows or hides the column for this payroll date
+if (document.getElementById("payrollXmasInput")) {
+  document.getElementById("payrollXmasInput").addEventListener("change", (e) => {
+    const key = e.target.dataset.key;
+    if (e.target.checked) localStorage.setItem(key, "1");
+    else localStorage.removeItem(key);
+    loadPayroll();
+  });
 }

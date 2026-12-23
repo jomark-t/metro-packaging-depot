@@ -528,6 +528,9 @@ def init_db():
     # the cup bonus, which only machine operators earn and which is
     # computed from cup counts rather than typed in
     cur.execute("ALTER TABLE payroll_extras ADD COLUMN IF NOT EXISTS manual_bonus REAL NOT NULL DEFAULT 0")
+    # the Christmas bonus: its own figure per person per cutoff, only shown on a
+    # payroll when "Christmas bonus" is ticked there (or something is saved)
+    cur.execute("ALTER TABLE payroll_extras ADD COLUMN IF NOT EXISTS christmas_bonus REAL NOT NULL DEFAULT 0")
     cur.execute("ALTER TABLE payroll_extras ADD COLUMN IF NOT EXISTS undertime_hours REAL NOT NULL DEFAULT 0")
     # 13th month pay included in this cutoff. NULL = not entered yet, so the
     # payroll shows what the year's schedule works out to; a saved figure wins.
@@ -1441,6 +1444,24 @@ def started_by(start_text, day):
         return True
 
 
+# A manager is rostered Mon-Sat except that she only works this many Saturdays
+# a month (plus any holiday that falls on one - the manager always works those).
+MANAGER_SATURDAYS_PER_MONTH = 2
+# ...from this date on (the Jan 10, 2027 payroll onward, as the owner asked).
+# Every earlier day keeps the old Mon-Sat pattern, so a past or current payroll,
+# a 13th month absence count, or a regenerated earlier month all come out as
+# they did before the rule.
+MANAGER_SATURDAYS_FROM = date(2027, 1, 10)
+
+
+def manager_working_saturdays(days):
+    """The Saturdays of the month (given its dates) a manager is rostered: the
+    2nd and 4th, so they are spread through the month and the first weekend,
+    which holds the inventory Sunday, is off."""
+    saturdays = [d for d in days if d.weekday() == 5]
+    return set(saturdays[1::2][:MANAGER_SATURDAYS_PER_MONTH])
+
+
 class ScheduleGenerationError(Exception):
     """The roster can't drive the generator (see generate_schedule)."""
 
@@ -1613,10 +1634,15 @@ def generate_schedule(year, month):
         if comp_monday in assignments:
             comp_off.add(comp_monday)
 
+    manager_saturdays = manager_working_saturdays(days)
     for d in days:
         # the manager always works a holiday, even the rest day that would
         # otherwise follow the inventory Sunday
         if d.weekday() == 6 or (d in comp_off and d not in holiday_days):
+            continue
+        # only two Saturdays a month (the rest are the sales pool's to cover)
+        if (d >= MANAGER_SATURDAYS_FROM and d.weekday() == 5
+                and d not in manager_saturdays and d not in holiday_days):
             continue
         for name in managers:
             if not started(name, d):
@@ -2195,8 +2221,10 @@ def _manager_comp_off_dates(start, end):
 def _manager_absence_deduction(dates_worked, start, end, per_day_rate, holiday_dates=frozenset()):
     """Mon-Sat is the expected work pattern for a fixed-salary manager
     (Sunday is her standing day off, aside from the mandatory inventory
-    Sunday); the day after that inventory Sunday is an automatic
-    compensatory rest day, not an absence. Each other unreported Mon-Sat
+    Sunday). From MANAGER_SATURDAYS_FROM, Saturdays are not deducted at all,
+    since she is only rostered for two a month. The day after that
+    inventory Sunday is an automatic compensatory rest day, not an
+    absence. Each other unreported working
     day deducts per_day_rate, offset 1-for-1 by any additional
     (non-inventory) Sunday actually worked in the same cutoff. A holiday
     she does not work is paid in her salary, so it is never an absence."""
@@ -2209,7 +2237,8 @@ def _manager_absence_deduction(dates_worked, start, end, per_day_rate, holiday_d
             is_inventory_sunday = d.day <= 7
             if not is_inventory_sunday and d in dates_worked:
                 sundays_worked += 1
-        elif d not in comp_off and d not in dates_worked and d not in holiday_dates:
+        elif (not (d.weekday() == 5 and d >= MANAGER_SATURDAYS_FROM)
+              and d not in comp_off and d not in dates_worked and d not in holiday_dates):
             absences += 1
         d += timedelta(days=1)
     deductible_days = max(0, absences - sundays_worked)
@@ -2568,7 +2597,7 @@ def compute_payroll(db, start, end, pay_date):
 
     cur.execute(
         "SELECT staff_id, ot_hours, undertime_hours, sss, pagibig, philhealth, hmo, "
-        "error_deduction, cash_advance, manual_bonus, thirteenth_month "
+        "error_deduction, cash_advance, manual_bonus, christmas_bonus, thirteenth_month "
         "FROM payroll_extras WHERE pay_date=%s",
         (pay_date.isoformat(),),
     )
@@ -2648,6 +2677,7 @@ def compute_payroll(db, start, end, pay_date):
             error_deduction = extras.get("error_deduction") or 0
             cash_advance = extras.get("cash_advance") or 0
             manual_bonus = extras.get("manual_bonus") or 0
+            christmas_bonus = extras.get("christmas_bonus") or 0
         else:
             ot_hours = 0
             undertime_hours = 0
@@ -2661,6 +2691,7 @@ def compute_payroll(db, start, end, pay_date):
             # instalment is the remainder, not an overpayment)
             cash_advance = round(min(installments.get(sid, 0) or outstanding_before, outstanding_before), 2)
             manual_bonus = 0
+            christmas_bonus = 0
         # overtime by day, when it has been entered that way, is the hours
         ot_entries = ot_entries_by_staff.get(sid, [])
         if ot_entries:
@@ -2681,7 +2712,8 @@ def compute_payroll(db, start, end, pay_date):
             sss + pagibig + philhealth + hmo + error_deduction + cash_advance
             + absence_deduction + undertime_deduction
         )
-        net_pay = base_pay + holiday_pay + ot_pay + bonus + manual_bonus + thirteenth_month - total_deductions
+        net_pay = (base_pay + holiday_pay + ot_pay + bonus + manual_bonus + christmas_bonus
+                   + thirteenth_month - total_deductions)
 
         results.append(
             {
@@ -2702,6 +2734,7 @@ def compute_payroll(db, start, end, pay_date):
                 # the lines behind it, for the Cup Bonus page - printing side only
                 "bonus_lines": bonus_lines if sid in bonus_people else [],
                 "manual_bonus": manual_bonus,
+                "christmas_bonus": round(float(christmas_bonus or 0), 2),
                 "thirteenth_month": round(float(thirteenth_month or 0), 2),
                 "thirteenth_month_default": round(float(thirteenth_default or 0), 2),
                 "gets_13th_month": bool(s.get("gets_13th_month")),
@@ -10518,7 +10551,7 @@ def api_payroll_save():
     # "who changed this and what was it before?" actually matters
     cur.execute(
         """SELECT staff.name, ot_hours, undertime_hours, sss, pagibig, philhealth, hmo,
-                  error_deduction, cash_advance, manual_bonus, thirteenth_month
+                  error_deduction, cash_advance, manual_bonus, christmas_bonus, thirteenth_month
            FROM payroll_extras JOIN staff ON staff.id = payroll_extras.staff_id
            WHERE pay_date=%s""",
         (pay_date,),
@@ -10540,7 +10573,7 @@ def api_payroll_save():
 
     PAYROLL_FIELDS = (
         "ot_hours", "undertime_hours", "sss", "pagibig", "philhealth", "hmo",
-        "error_deduction", "cash_advance", "manual_bonus", "thirteenth_month",
+        "error_deduction", "cash_advance", "manual_bonus", "christmas_bonus", "thirteenth_month",
     )
     changes = {}
 
@@ -10569,11 +10602,14 @@ def api_payroll_save():
         # overtime is entered in its own popup, by day; only touch the saved
         # figure when a caller really sends one
         ot_set = "ot_hours=excluded.ot_hours, " if "ot_hours" in row else ""
+        # the Christmas bonus column is only on the screen when it is ticked, so
+        # a save that doesn't send it leaves the saved figure alone
+        xmas_set = "christmas_bonus=excluded.christmas_bonus, " if "christmas_bonus" in row else ""
         cur.execute(
-            f"""INSERT INTO payroll_extras (staff_id, pay_date, ot_hours, undertime_hours, sss, pagibig, philhealth, hmo, error_deduction, cash_advance, manual_bonus, thirteenth_month)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            f"""INSERT INTO payroll_extras (staff_id, pay_date, ot_hours, undertime_hours, sss, pagibig, philhealth, hmo, error_deduction, cash_advance, manual_bonus, christmas_bonus, thirteenth_month)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                ON CONFLICT(staff_id, pay_date) DO UPDATE SET
-                 {ot_set}undertime_hours=excluded.undertime_hours,
+                 {ot_set}{xmas_set}undertime_hours=excluded.undertime_hours,
                  sss=excluded.sss, pagibig=excluded.pagibig,
                  philhealth=excluded.philhealth, hmo=excluded.hmo, error_deduction=excluded.error_deduction,
                  cash_advance=excluded.cash_advance, manual_bonus=excluded.manual_bonus,
@@ -10590,6 +10626,7 @@ def api_payroll_save():
                 float(row.get("error_deduction") or 0),
                 float(row.get("cash_advance") or 0),
                 float(row.get("manual_bonus") or 0),
+                max(0.0, float(row.get("christmas_bonus") or 0)),
                 thirteenth_value,
             ),
         )
@@ -10713,10 +10750,10 @@ def _freeze_cutoff_extras(cur, payroll, pay_date):
             continue
         cur.execute(
             """INSERT INTO payroll_extras (staff_id, pay_date, ot_hours, undertime_hours, sss, pagibig, philhealth, hmo,
-                                           error_deduction, cash_advance, manual_bonus, thirteenth_month)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                                           error_deduction, cash_advance, manual_bonus, christmas_bonus, thirteenth_month)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (sid, iso, p["ot_hours"], p["undertime_hours"], p["sss"], p["pagibig"], p["philhealth"], p["hmo"],
-             p["error_deduction"], p["cash_advance"], p["manual_bonus"], thirteenth),
+             p["error_deduction"], p["cash_advance"], p["manual_bonus"], p.get("christmas_bonus") or 0, thirteenth),
         )
 
 
